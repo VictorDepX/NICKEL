@@ -214,6 +214,8 @@ async def _doctor() -> int:
 
     line(not missing_packages(), "Leitura de PDF, DOCX, XLSX e PPTX", extra("files"))
     stt_ok = module_available("faster_whisper")
+    if settings.web_search:
+        line(module_available("ddgs") and module_available("trafilatura"), "Pesquisa na internet", extra("web"))
     line(stt_ok, f"faster-whisper (STT {settings.stt_model}, {settings.stt_device})", extra("voice"))
     if stt_ok and settings.stt_device == "cuda" and not _has_cuda():
         line(False, "GPU NVIDIA para a transcrição", "não há CUDA aqui: use STT_DEVICE=cpu e STT_COMPUTE_TYPE=int8 no .env")

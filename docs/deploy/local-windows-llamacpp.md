@@ -83,7 +83,7 @@ Troque o corpo dos arquivos de `workspaces\` pelas instruções reais dos seus P
 
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -e ".[voice,search,files,music]"
+pip install -e ".[voice,search,files,web,music]"
 nickel doctor
 nickel up
 ```

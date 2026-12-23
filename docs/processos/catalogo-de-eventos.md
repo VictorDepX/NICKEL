@@ -19,6 +19,7 @@ Esta página lista os tipos (`kind`), seus estados, os campos de `detail` e o m�
 | `reasoning` | Raciocínio do modelo (parcial e final) e o início da resposta. | `progress`, `answering`, `final` | `step`, `chars`, `tokens_est`, `headline`, `tail`, `content_chars`, `text`, `conclusion`, `tools_mentioned` | `nickel/core/reasoning.py` |
 | `reminder` | Disparo de lembretes: entregue ou perdido (venceu com o NICKEL desligado). | `delivered`, `missed` | `id`, `text`, `due` | `nickel/skills/reminders.py` |
 | `route` | Resolução da rota (workspace/skill) de um turno. | `resolved` | `command`, `workspace`, `switched`, `auto` | `nickel/core/agent.py` |
+| `routine` | Rotina agendada; `retry` = o modelo não pôde ligar e ela tenta de novo. | `start`, `done`, `retry`, `error` | `id`, `chat`, `text`, `detail` | `nickel/core/routines.py` |
 | `system` | Ciclo de vida e saúde do sistema. | `startup`, `shutdown`, `health` | `version`, `llm`, `workspace_count`, `whatsapp`, `google`, `spotify`, `obsidian`, `voice` | `nickel/app.py` |
 | `tool` | Execução de ferramentas pelo agente. | `start`, `ok`, `error` | `arguments`, `summary`, `detail` | `nickel/core/agent.py` |
 | `tts` | Fala (síntese e reprodução) de uma resposta: GUI, voz, botão Ouvir e nota de voz do WhatsApp; `skipped` = nota de voz pulada porque já havia uma fala. | `start`, `done`, `error`, `skipped` | `source`, `chars`, `provider`, `voice`, `interrupted`, `detail` | `nickel/services.py` |

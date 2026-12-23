@@ -34,7 +34,7 @@ Check "git pull"
 Step "Pacotes (voz, busca, arquivos e música)"
 & $python -m pip install --disable-pip-version-check -q -e ".[voice]"
 Check "pip install (voz)"
-& $python -m pip install --disable-pip-version-check -q -e ".[search,files]"
+& $python -m pip install --disable-pip-version-check -q -e ".[search,files,web]"
 if ($LASTEXITCODE -ne 0) { Write-Warning "Os pacotes de busca e de leitura de arquivos não instalaram; a busca fica só por palavras." }
 & $python -m pip install --disable-pip-version-check -q -e ".[music]"
 if ($LASTEXITCODE -ne 0) { Write-Warning "Os pacotes de música não instalaram; o resto segue normalmente." }

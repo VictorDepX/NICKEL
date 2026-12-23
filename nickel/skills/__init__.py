@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from nickel.core.skills import ToolRegistry
-from nickel.skills import files, google, memory, music, notes, reminders, spotify
+from nickel.skills import files, google, memory, music, notes, reminders, routines, spotify, web
 
-SKILL_MODULES = (spotify, music, notes, reminders, google, memory, files)
+SKILL_MODULES = (spotify, music, notes, reminders, google, memory, files, web, routines)
 
 
 def build_registry() -> ToolRegistry:

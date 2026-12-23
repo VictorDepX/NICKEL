@@ -271,6 +271,7 @@ class AgentReply:
     links: list[str] = field(default_factory=list)
     tools: list[dict[str, Any]] = field(default_factory=list)
     stopped: bool = False
+    failed: bool = False  # o modelo não ligou ou não respondeu; `text` diz o motivo
 
 
 STOPPED = "(interrompido)"
@@ -696,7 +697,7 @@ class Agent:
                 return AgentReply(text=STOPPED, stopped=True)
             except LlamaError as exc:
                 stats.error = str(exc)
-                return AgentReply(text=f"Não consegui ligar o modelo local ({exc}).")
+                return AgentReply(text=f"Não consegui ligar o modelo local ({exc}).", failed=True)
         # Só o gerenciador sabe se o llama-server subiu com o mmproj; sem ele, o provedor decide.
         vision = True if cloud or self.services.llama is None else self.services.llama.vision
         if turn.images and vision is False:
@@ -800,7 +801,7 @@ class Agent:
                     "llm", model, "error", {"step": step, "detail": str(exc)}, duration_ms=_elapsed_ms(started)
                 )
                 stats.error = str(exc)
-                return AgentReply(text=f"O modelo local não respondeu ({exc}).", tools=executed, links=ctx.links)
+                return AgentReply(text=f"O modelo local não respondeu ({exc}).", tools=executed, links=ctx.links, failed=True)
             except Exception as exc:  # erro inesperado: fecha o llm/start antes de propagar
                 self.services.audit.record(
                     "llm", model, "error", {"step": step, "detail": str(exc)}, duration_ms=_elapsed_ms(started)

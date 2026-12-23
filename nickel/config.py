@@ -114,6 +114,9 @@ class Settings:
     # Busca por significado (notas, arquivos e memória); desligada, a busca usa só palavras
     semantic_search: bool = True
 
+    # Internet: pesquisa (ddgs) e leitura de páginas
+    web_search: bool = True
+
     # Voz
     voice_enabled: bool = True
     stt_model: str = "large-v3-turbo"
@@ -226,6 +229,7 @@ class Settings:
             obsidian_search_exclude=_list(env, "OBSIDIAN_SEARCH_EXCLUDE"),
             notes_in_cloud=_bool(env, "NOTES_IN_CLOUD", cls.notes_in_cloud),
             semantic_search=_bool(env, "SEMANTIC_SEARCH", cls.semantic_search),
+            web_search=_bool(env, "WEB_SEARCH", cls.web_search),
             voice_enabled=_bool(env, "VOICE_ENABLED", cls.voice_enabled),
             stt_model=_str(env, "STT_MODEL", cls.stt_model),
             stt_device=_str(env, "STT_DEVICE", cls.stt_device),

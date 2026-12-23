@@ -66,6 +66,8 @@ class Services:
     obsidian: Any = None
     library: Any = None  # índice de busca (notas, arquivos, memória)
     files: Any = None  # anexos da Conversa
+    web: Any = None  # pesquisa e leitura de páginas; None = desligada ou sem os pacotes
+    routines: Any = None  # rotinas agendadas (RoutineStore)
     stt: Any = None
     tts: Any = None
     recorder: Any = None
@@ -279,6 +281,7 @@ def build_services(settings: Settings, llm: LLMClient | None = None) -> Services
     from nickel.core.library import Library
     from nickel.core.llama_runtime import LlamaRuntime
     from nickel.core.outbound import Outbound
+    from nickel.core.routines import RoutineStore
     from nickel.integrations.google import CalendarService, GmailService, GoogleAuth
     from nickel.integrations.music import MusicFinder
     from nickel.integrations.obsidian import ObsidianVault
@@ -299,6 +302,12 @@ def build_services(settings: Settings, llm: LLMClient | None = None) -> Services
 
     services.library = Library.from_settings(settings, services.obsidian, services.audit)
     services.files = FileStore(settings, services.db, services.library)
+
+    if settings.web_search and module_available("ddgs") and module_available("trafilatura"):
+        from nickel.integrations.web import WebClient
+
+        services.web = WebClient()
+    services.routines = RoutineStore(services.db, settings.timezone)
 
     if module_available("faster_whisper"):
         from nickel.speech.stt import WhisperTranscriber

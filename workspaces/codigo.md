@@ -3,7 +3,7 @@ name: Código
 description: Desenvolvimento — revisão, depuração e decisões técnicas
 aliases: [dev, code]
 keywords: [typescript, react, postgres, python, bug, deploy, commit, função]
-tools: [notes_*, memory_list]
+tools: [notes_*, web_*, memory_list]
 think: false   # ligue (true) quando valer esperar o raciocínio; no PC local pode levar minutos
 temperature: 0.2
 max_tokens: 3000

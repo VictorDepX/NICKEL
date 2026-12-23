@@ -3,7 +3,7 @@ name: Prospecção
 description: Prospecção de clientes por e-mail para o serviço de sistemas sob medida
 aliases: [prospect, outbound]
 keywords: [prospecção, lead, cliente, proposta, e-mail frio, follow-up]
-tools: [email_*, calendar_*, reminder_*, notes_*]
+tools: [email_*, calendar_*, reminder_*, notes_*, web_*]
 think: false
 temperature: 0.5
 max_tokens: 1200

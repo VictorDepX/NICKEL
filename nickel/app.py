@@ -30,6 +30,7 @@ from nickel.core.images import MIMES, ImageError, media_file, read_images, save_
 from nickel.core.llama_runtime import LlamaError
 from nickel.core.report import render_conversation, render_run_report
 from nickel.core.trace import new_run_id, run_scope
+from nickel.core.routines import RoutineError, RoutineRunner
 from nickel.core.skills import ToolRegistry
 from nickel.core.sysmon import MemorySampler
 from nickel.services import SPEECH_MAX_CHARS, Services, build_services
@@ -93,6 +94,7 @@ def create_app(
     services = services or build_services(settings)
     registry = registry or build_registry()
     agent = Agent(services, registry)
+    routines = RoutineRunner(services, agent) if services.routines is not None else None
     whatsapp = WhatsAppChannel(services, agent)
     voice = VoiceController(services, agent)
     memory_sampler = MemorySampler()
@@ -187,6 +189,8 @@ def create_app(
             workers.append(asyncio.create_task(services.library.run(stop)))
         if background and services.reminders is not None:
             workers.append(asyncio.create_task(services.reminders.run(stop)))
+        if background and routines is not None:
+            workers.append(asyncio.create_task(routines.run(stop)))
         if background:
             workers.append(asyncio.create_task(memory_sampler.run(stop)))
         if background and hasattr(services.stt, "release_if_idle"):
@@ -674,6 +678,46 @@ def create_app(
         if not row:
             raise HTTPException(404, "Lembrete não encontrado.")
         return {"cancelled": reminder_id}
+
+    # ------------------------------------------------------------------ Rotinas
+    def routine_store():
+        if services.routines is None:
+            raise HTTPException(409, "As rotinas não estão disponíveis nesta instalação.")
+        return services.routines
+
+    def routine_row(routine_id: int) -> dict[str, Any]:
+        row = routine_store().get(routine_id)
+        if row is None:
+            raise HTTPException(404, "Esta rotina não existe mais.")
+        return row
+
+    @app.get("/api/routines")
+    async def list_routines() -> list[dict[str, Any]]:
+        return routine_store().all()
+
+    @app.post("/api/routines", status_code=201)
+    async def create_routine(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return routine_store().create(payload, services.workspaces.active().id)
+        except RoutineError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.patch("/api/routines/{routine_id}")
+    async def update_routine(routine_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        routine_row(routine_id)
+        try:
+            return routine_store().update(routine_id, payload)
+        except RoutineError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.delete("/api/routines/{routine_id}")
+    async def delete_routine(routine_id: int) -> dict[str, bool]:
+        return {"deleted": routine_store().delete(routine_row(routine_id)["id"])}
+
+    @app.post("/api/routines/{routine_id}/run", status_code=202)
+    async def run_routine(routine_id: int) -> dict[str, bool]:
+        spawn(routines.execute(routine_row(routine_id)))
+        return {"accepted": True}
 
     @app.get("/api/audit")
     async def audit(limit: int = 80) -> list[dict[str, Any]]:
