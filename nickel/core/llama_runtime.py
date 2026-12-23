@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shlex
 import subprocess
 import sys
@@ -32,6 +33,7 @@ import httpx
 import psutil
 
 from nickel.core.host import NO_WINDOW, kill_tree, listener, ollama_model, running_program
+from nickel.core.prompt_cache import PromptCache
 
 if TYPE_CHECKING:  # pragma: no cover
     from nickel.config import Settings
@@ -70,7 +72,13 @@ def start_command(settings: "Settings") -> list[str] | None:
         "-Alias", settings.llm_model,
         "-IdleSeconds", str(max(0, settings.llama_idle_minutes) * 60),
     ]
+    if settings.llama_prompt_cache:
+        command += ["-SlotDir", str(prompt_cache_dir(settings))]
     return command if settings.llama_mtp else [*command, "-NoMtp"]
+
+
+def prompt_cache_dir(settings: "Settings") -> Path:
+    return settings.data_dir.resolve() / "prompt-cache"
 
 
 def missing_files(settings: "Settings") -> str | None:
@@ -112,6 +120,11 @@ class LlamaRuntime:
         self._client = httpx.AsyncClient(timeout=3.0, transport=transport)
         self._process: subprocess.Popen | None = None
         self._lock = asyncio.Lock()
+        self._lean = False  # a execução atual está sem o MTP
+        self._loaded_prompt: Path | None = None  # instruções que estão no slot do servidor
+        self._model_file = ""
+        cached = settings.llama_prompt_cache and str(START_SCRIPT) in (self.command or [])
+        self.prompts = PromptCache(prompt_cache_dir(settings), self.root, self._client, start_timeout) if cached else None
         self._mtp = settings.llama_mtp and str(START_SCRIPT) in (self.command or [])
 
     @classmethod
@@ -134,6 +147,7 @@ class LlamaRuntime:
             data = props.json() if props.status_code < 400 else {}
         except (httpx.HTTPError, ValueError):
             return "starting" if self._alive() else "off"
+        self._model_file = str(data.get("model_path") or "")
         modalities = data.get("modalities")
         if isinstance(modalities, dict):
             self.vision = bool(modalities.get("vision"))
@@ -157,6 +171,7 @@ class LlamaRuntime:
                 await asyncio.to_thread(self._stop)  # `_start` o religa sem o rascunho
                 state = "off"
             if state in {"off", "sleeping"}:
+                self._loaded_prompt = None
                 await self._check_room()
             if state in {"ready", "sleeping"} and not self._wrong_vision(state, vision):
                 return state
@@ -212,6 +227,39 @@ class LlamaRuntime:
             self.audit.record(
                 "model", self.settings.llm_model, "ready", {"vision": self.vision}, duration_ms=_ms(started)
             )
+
+    def _prompt_path(self, system: str, tools: list[dict[str, Any]] | None, think: bool) -> Path:
+        try:
+            stat = os.stat(self._model_file)
+            model = f"{self._model_file}:{stat.st_size}:{stat.st_mtime_ns}"
+        except OSError:
+            model = self.settings.llm_model
+        return self.prompts.path(f"{model}|{self.settings.llm_num_ctx}|{self._lean}", system, tools, think)
+
+    async def recall(self, system: str, tools: list[dict[str, Any]] | None, think: bool) -> None:
+        """Antes de um turno: põe no servidor as instruções guardadas, se as que estão lá são outras."""
+        if self.prompts is None or self.vision:  # com o mmproj carregado, o servidor não salva nem restaura slots
+            return
+        async with self._lock:
+            path = self._prompt_path(system, tools, think)
+            if path == self._loaded_prompt:
+                return
+            self._loaded_prompt = path
+            started = time.monotonic()
+            if tokens := await self.prompts.recall(path):
+                self.audit.record("model", self.settings.llm_model, "recalled", {"tokens": tokens}, duration_ms=_ms(started))
+
+    async def keep(self, system: str, tools: list[dict[str, Any]] | None, think: bool) -> None:
+        """Depois de um turno: guarda as instruções em disco, se ainda não estão lá."""
+        if self.prompts is None or self.vision:
+            return
+        async with self._lock:
+            path = self._prompt_path(system, tools, think)
+            if path.exists() or await self.state() != "ready":
+                return
+            started = time.monotonic()
+            if tokens := await self.prompts.keep(path, system, tools, think):
+                self.audit.record("model", self.settings.llm_model, "kept", {"tokens": tokens}, duration_ms=_ms(started))
 
     async def stop(self) -> bool:
         """Encerra o `llama-server` da porta configurada (e só ele). Devolve False se não havia nenhum."""
@@ -276,6 +324,7 @@ class LlamaRuntime:
     def _spawn(self, vision: bool = False, lean: bool = False) -> None:
         if self._alive():
             return
+        self._lean = lean
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with open(self.log_path, "wb") as output:

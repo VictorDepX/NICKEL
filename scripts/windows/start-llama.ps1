@@ -35,6 +35,7 @@ param(
     [int]$UBatch = 0,  # 0: 2048, ou 1024 com o MTP
     [string]$Mtp = "D:\models\mtp-gemma-4-26B-A4B-it.gguf",
     [switch]$NoMtp,
+    [string]$SlotDir = "",  # pasta das instruções já lidas (o NICKEL a informa)
     [int]$ImageTokens = 280,
     [switch]$Check,   # só confere se o executável e os arquivos do modelo existem
     [switch]$KvQuant,
@@ -90,6 +91,10 @@ function Add-IfSupported([string]$Flag, $Value) {
     else { Write-Warning "$Flag não existe nesta build do llama.cpp; seguindo sem ela (get-llama.ps1 atualiza)." }
 }
 Add-IfSupported "--cache-ram" $CacheRam
+if ($SlotDir) {
+    New-Item -ItemType Directory -Force -Path $SlotDir | Out-Null
+    Add-IfSupported "--slot-save-path" $SlotDir
+}
 Add-IfSupported "--ctx-checkpoints" $Checkpoints
 Add-IfSupported "--cors-origins" "localhost"  # páginas de outros sites não falam com o modelo
 if ($IdleSeconds -gt 0) { Add-IfSupported "--sleep-idle-seconds" $IdleSeconds }

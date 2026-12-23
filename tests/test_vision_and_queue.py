@@ -34,6 +34,12 @@ class FakeRuntime:
             raise LlamaError(self.error)
         return self._state
 
+    async def recall(self, system, tools, think):
+        self.calls.append("recall")
+
+    async def keep(self, system, tools, think):
+        self.calls.append("keep")
+
     async def warm(self):
         self.calls.append("warm")
 
@@ -134,7 +140,7 @@ def test_agent_turns_the_model_on_and_reports_failure(services, llm):
     agent = Agent(services, build_registry())
     llm.queue(say("oi"))
     assert run(agent.handle(Turn(channel="ui", text="oi"))).text == "oi"
-    assert services.llama.calls == ["ensure"] and _events(services, "model") == ["waking"]
+    assert services.llama.calls == ["ensure", "recall", "keep"] and _events(services, "model") == ["waking"]
 
     services.llama = FakeRuntime(error="sem memória")
     reply = run(agent.handle(Turn(channel="ui", text="oi")))

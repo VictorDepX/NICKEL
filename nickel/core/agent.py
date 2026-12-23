@@ -299,11 +299,15 @@ class Agent:
         self.registry = registry
         self._lock = asyncio.Lock()
         self._stops: dict[str, asyncio.Event] = {}  # run_id → pedido de parar
+        self._instructions: tuple[str, list[dict[str, Any]], bool] | None = None  # as do último turno local
+        self._keeping: asyncio.Task | None = None
+        self._saving = False
 
     # ---------------------------------------------------------------- entrada
     @property
     def busy(self) -> bool:
-        return self._lock.locked()
+        """Há um turno em andamento? Guardar as instruções em disco não conta: desligar o modelo espera por isso."""
+        return self._lock.locked() and not self._saving
 
     async def handle(self, turn: Turn) -> AgentReply:
         run_id = current_run_id.get() or new_run_id()
@@ -312,6 +316,22 @@ class Agent:
             return await self._queue(turn, run_id)
         finally:
             del self._stops[run_id]
+            if self._instructions is not None and (self._keeping is None or self._keeping.done()):
+                self._keeping = asyncio.create_task(self._keep_instructions())
+
+    async def _keep_instructions(self) -> None:
+        """Guarda em disco as instruções que o modelo acabou de ler. Fora do turno: a resposta não espera por isto."""
+        async with self._lock:
+            kept, self._instructions = self._instructions, None
+            if kept is None:
+                return
+            self._saving = True
+            try:
+                await self.services.llama.keep(*kept)
+            except Exception:
+                log.exception("falha ao guardar as instruções em disco")
+            finally:
+                self._saving = False
 
     def stop(self, run_id: str | None = None) -> bool:
         """Interrompe o turno `run_id` (ou todos). O texto já escrito vira a resposta."""
@@ -788,7 +808,11 @@ class Agent:
             started = time.monotonic()
             try:
                 try:
+                    if step == 0 and not cloud and self.services.llama is not None:
+                        await self._unless_stopped(self.services.llama.recall(system, tools, bool(think)))
                     reply = await self._unless_stopped(llm.chat(messages, tools, **call_extra))
+                    if step == 0 and not cloud and self.services.llama is not None:
+                        self._instructions = (system, tools, bool(think))
                 finally:  # o raciocínio parcial fecha também quando a chamada falha
                     if tracker is not None:
                         tracker.finish()

@@ -70,6 +70,7 @@ class Settings:
     llama_min_free_gb: float = 12.0  # com menos RAM livre que isso, não liga o modelo (0 = não confere)
     llama_yield_to: tuple[str, ...] = ("ffmpeg",)  # programas que tiram o modelo da memória (renderização de vídeo)
     llama_mtp: bool = True  # modelo auxiliar que rascunha as próximas palavras, se o arquivo estiver no PC
+    llama_prompt_cache: bool = True  # guarda em disco as instruções já lidas (data/prompt-cache, até ~3 GB)
     llama_start_command: str | None = None  # substitui scripts/windows/start-llama.ps1
     agent_max_steps: int = 6
     agent_history_messages: int = 16
@@ -205,6 +206,7 @@ class Settings:
             llama_min_free_gb=_float(env, "LLAMA_MIN_FREE_GB", cls.llama_min_free_gb),
             llama_yield_to=_list(env, "LLAMA_YIELD_TO") if env.get("LLAMA_YIELD_TO") is not None else cls.llama_yield_to,
             llama_mtp=_bool(env, "LLAMA_MTP", cls.llama_mtp),
+            llama_prompt_cache=_bool(env, "LLAMA_PROMPT_CACHE", cls.llama_prompt_cache),
             llama_start_command=_str(env, "LLAMA_START_COMMAND"),
             agent_max_steps=_int(env, "AGENT_MAX_STEPS", cls.agent_max_steps),
             agent_history_messages=_int(env, "AGENT_HISTORY_MESSAGES", cls.agent_history_messages),

@@ -32,6 +32,12 @@ class FakeLlama:
         self.now = "ready"
         return "ready"
 
+    async def recall(self, *_):
+        pass
+
+    async def keep(self, *_):
+        pass
+
     async def stop(self):
         self.now, self.stopped = "off", self.stopped + 1
         return True
