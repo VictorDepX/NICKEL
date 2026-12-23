@@ -40,7 +40,18 @@ O script também limita a memória, porque os padrões do llama-server são alto
 
 - `--cache-ram 1024`: o cache de prompts tem teto padrão de 8 GB, e o log de novembro mostra que ele o atingiu e passou a descartar entradas.
 - `--ctx-checkpoints 8` (padrão: 32): o Gemma 4 guarda checkpoints grandes, e há relatos de falta de RAM com eles e o mmproj ([llama.cpp #21690](https://github.com/ggml-org/llama.cpp/issues/21690)).
-- `-ub 2048`: não economiza memória, mas lê o prompt mais rápido (221 tok/s, contra 141 com o padrão de 512), e a escrita cai 3%. Reduza com `-UBatch` se faltar VRAM.
+- **MTP** (`get-model.ps1 -OnlyMtp`, ~460 MB): um modelo auxiliar rascunha as próximas palavras. Medido em 23/12/2026, com as mesmas perguntas:
+
+  | Configuração | Leitura | Escrita: texto | Escrita: resumo | Escrita: ferramenta |
+  |---|---|---|---|---|
+  | sem MTP, `-ub 2048` | 245 tok/s | 18,1 | 18,0 | 18,0 |
+  | **MTP, `-ub 1024` (padrão com o arquivo no PC)** | 198 tok/s | 21,3 | 28,3 | 28,6 |
+  | MTP, `-ub 512` | 147 tok/s | 20,7 | 27,9 | 28,7 |
+  | MTP, `--no-host`, `--n-cpu-moe 22` | 152 tok/s | 19,8 | 25,9 | 27,0 |
+  | MTP, `-ub 2048` | falta memória na placa | | | |
+
+  A folga é pequena dos dois lados: a VRAM fica em ~7,8 GB, e o Windows só deixa a GPU usar metade da RAM (as camadas na RAM ocupam ~8,9 GB dessa cota). Por isso `-NCpuMoe` maior piora: com 21, a leitura caiu para 12 tok/s. Se faltar memória, o NICKEL religa o modelo com `-NoMtp`; `LLAMA_MTP=false` desliga de vez.
+- `-ub 2048` (sem MTP): não economiza memória, mas lê o prompt mais rápido (221 tok/s, contra 141 com o padrão de 512), e a escrita cai 3%. Reduza com `-UBatch` se faltar VRAM.
 - `--sleep-idle-seconds`: ocioso, o servidor descarrega o modelo e o recarrega no pedido seguinte.
 - `LLAMA_MIN_FREE_GB=12` no `.env`: com menos RAM livre, o NICKEL não liga o modelo. Em 23/12, com 10,9 GB livres e um vídeo renderizando, a memória virtual acabou e o PC travou por ~25 min.
 - Com `-Vision`, o mmproj fica na CPU (`--no-mmproj-offload`) porque a VRAM já está quase cheia, e cada foto usa até 280 tokens.

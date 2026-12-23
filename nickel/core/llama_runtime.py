@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 import httpx
 import psutil
 
-from nickel.core.host import NO_WINDOW, kill_tree, listener, running_program
+from nickel.core.host import NO_WINDOW, kill_tree, listener, ollama_model, running_program
 
 if TYPE_CHECKING:  # pragma: no cover
     from nickel.config import Settings
@@ -45,6 +45,7 @@ POLL = 0.5
 RENDER_POLL = 5.0
 CRITICAL_FREE_GB = 1.0  # abaixo disso, nem espera o turno em curso terminar
 NO_VRAM = "faltou memória na placa de vídeo: religo o modelo sem o rascunho (MTP), um pouco mais lento e com mais folga"
+OLLAMA = "Ollama"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _PROVIDERS = {"llamacpp", "llama.cpp", "llama-server"}
 
@@ -112,7 +113,6 @@ class LlamaRuntime:
         self._process: subprocess.Popen | None = None
         self._lock = asyncio.Lock()
         self._mtp = settings.llama_mtp and str(START_SCRIPT) in (self.command or [])
-        self._dropped_mtp = False  # faltou memória na placa com o MTP ligado
 
     @classmethod
     def from_settings(cls, settings: "Settings", audit: "AuditLog") -> "LlamaRuntime | None":
@@ -153,10 +153,8 @@ class LlamaRuntime:
         """Garante um servidor respondendo. Devolve `ready` ou `sleeping` (o próximo pedido recarrega o modelo)."""
         async with self._lock:  # duas mensagens juntas não sobem dois servidores
             state = await self.state()
-            if self._mtp and not self._dropped_mtp and state != "starting" and await asyncio.to_thread(self._ran_out_of_vram):
-                self._dropped_mtp = True  # sem o rascunho sobra memória na placa; volta quando o NICKEL reiniciar
-                self.audit.record("model", self.settings.llm_model, "error", {"detail": NO_VRAM})
-                await asyncio.to_thread(self._stop)
+            if state in {"ready", "sleeping"} and self._mtp and await asyncio.to_thread(self._ran_out_of_vram):
+                await asyncio.to_thread(self._stop)  # `_start` o religa sem o rascunho
                 state = "off"
             if state in {"off", "sleeping"}:
                 await self._check_room()
@@ -171,8 +169,7 @@ class LlamaRuntime:
                     await asyncio.to_thread(self._stop)
                     state = "off"
                 if state == "off":
-                    await asyncio.to_thread(self._spawn, vision)
-                    await self._wait_ready(started)
+                    await self._start(vision, started)
             except LlamaError as exc:
                 self.audit.record(
                     "model", self.settings.llm_model, "error", {"detail": str(exc)}, duration_ms=_ms(started)
@@ -182,6 +179,21 @@ class LlamaRuntime:
                 "model", self.settings.llm_model, "ready", {"vision": self.vision}, duration_ms=_ms(started)
             )
             return "ready"
+
+    async def _start(self, vision: bool, started: float) -> None:
+        """Sobe o servidor. Sem o rascunho (MTP) se faltou memória na placa agora ou na última vez; na seguinte ele volta."""
+        crowded = self._mtp and await asyncio.to_thread(self._ran_out_of_vram)
+        for lean in (True,) if crowded else (False, True):
+            if lean and self._mtp:
+                self.audit.record("model", self.settings.llm_model, "starting", {"port": self.port, "vision": vision, "detail": NO_VRAM})
+            await asyncio.to_thread(self._spawn, vision, lean and self._mtp)
+            try:
+                await self._wait_ready(started)
+                return
+            except LlamaError:
+                if lean or not self._mtp or not self._ran_out_of_vram():
+                    raise
+                await asyncio.to_thread(self._stop)
 
     async def warm(self) -> None:
         """Liga o modelo e, se ele estava em repouso, pede um token para trazê-lo de volta à memória."""
@@ -215,10 +227,12 @@ class LlamaRuntime:
 
     # ---------------------------------------------------------------- internos
     async def _rendering(self) -> str | None:
-        """Nome do programa de vídeo em execução (de fora do NICKEL), ou None."""
+        """Quem precisa da memória do modelo: o programa de vídeo em execução, o Ollama com um modelo aberto ou ninguém."""
         if not self.settings.llama_yield_to or str(START_SCRIPT) not in (self.command or []):
             return None
-        return await asyncio.to_thread(running_program, self.settings.llama_yield_to)
+        return await asyncio.to_thread(running_program, self.settings.llama_yield_to) or (
+            OLLAMA if await asyncio.to_thread(ollama_model) else None
+        )
 
     async def yield_to_renders(self, stop: asyncio.Event, busy: Callable[[], bool]) -> None:
         """Vigia as renderizações: o modelo e um vídeo não cabem juntos na RAM."""
@@ -244,7 +258,10 @@ class LlamaRuntime:
         needed = self.settings.llama_min_free_gb
         if str(START_SCRIPT) not in (self.command or []):
             return
-        if program := await self._rendering():
+        program = await self._rendering()
+        if program == OLLAMA:
+            detail = "o Ollama está com um modelo na memória, e os dois não cabem no PC. Peça de novo quando ele terminar (ou feche com `ollama stop`)"
+        elif program:
             detail = f"há um vídeo sendo renderizado ({program}), e os dois não cabem na RAM. Peça de novo quando ele acabar"
         elif needed > 0 and (free := _free_gb()) < needed:
             detail = f"faltou RAM: há {_gb(free)} GB livres e ele precisa de {_gb(needed)}. Feche programas pesados"
@@ -256,7 +273,7 @@ class LlamaRuntime:
     def _alive(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
-    def _spawn(self, vision: bool = False) -> None:
+    def _spawn(self, vision: bool = False, lean: bool = False) -> None:
         if self._alive():
             return
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -266,7 +283,7 @@ class LlamaRuntime:
                     [
                         *self.command,
                         *(["-Vision"] if vision and self.vision_on_demand else []),
-                        *(["-NoMtp"] if self._dropped_mtp else []),
+                        *(["-NoMtp"] if lean else []),
                     ],
                     stdin=subprocess.DEVNULL,
                     stdout=output,

@@ -182,7 +182,7 @@ def test_vision_is_loaded_only_for_photos_and_dropped_after_idle(tmp_path, monke
     runtime = LlamaRuntime(_settings(tmp_path, llm_vision=True), _audit(), transport=httpx.MockTransport(handler))
     starts: list[bool] = []
 
-    def spawn(vision=False):
+    def spawn(vision=False, lean=False):
         starts.append(vision)
         server.update(up=True, vision=vision, sleeping=False)
 
@@ -278,8 +278,11 @@ def test_mtp_can_be_turned_off(tmp_path, monkeypatch):
     assert "-NoMtp" in start_command(_settings(tmp_path, llama_mtp=False))
 
 
-@pytest.mark.parametrize(("log", "drops"), [(b"E srv decode() failed: ErrorOutOfDeviceMemory\n", True), (b"I srv ok\n", False)])
-def test_the_model_restarts_without_mtp_when_the_card_runs_out_of_memory(tmp_path, monkeypatch, log, drops):
+OOM = b"E srv decode() failed: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n"
+
+
+def _crowded_card(tmp_path, monkeypatch, *, crash_with_mtp=False):
+    """Runtime com o script de verdade no comando e um servidor falso que registra como foi ligado."""
     alive, spawned = [True], []
     runtime = LlamaRuntime(
         _settings(tmp_path, llama_min_free_gb=0, llama_yield_to=()),
@@ -288,16 +291,62 @@ def test_the_model_restarts_without_mtp_when_the_card_runs_out_of_memory(tmp_pat
         transport=httpx.MockTransport(lambda request: _responses(health=200 if alive[0] else 404)(request)),
     )
     runtime.log_path.parent.mkdir(parents=True)
-    runtime.log_path.write_bytes(log)
     monkeypatch.setattr(runtime, "_stop", lambda: alive.__setitem__(0, False) or True)
+    monkeypatch.setattr(llama_runtime, "ollama_model", lambda: False)
 
-    def popen(command, **_):
-        spawned.append(command)
-        alive[0] = True
-        return types.SimpleNamespace(poll=lambda: None, pid=1)
+    def popen(command, stdout, **_):
+        mtp = "-NoMtp" not in command
+        spawned.append("mtp" if mtp else "sem mtp")
+        alive[0] = not (mtp and crash_with_mtp)
+        stdout.write(b"I srv ok\n" if alive[0] else OOM)
+        return types.SimpleNamespace(poll=lambda: None if alive[0] else 1, pid=1)
 
     monkeypatch.setattr(llama_runtime.subprocess, "Popen", popen)
+    return runtime, alive, spawned
+
+
+def test_a_running_model_that_filled_the_card_restarts_once_without_mtp(tmp_path, monkeypatch):
+    runtime, alive, spawned = _crowded_card(tmp_path, monkeypatch)
+    runtime.log_path.write_bytes(OOM)
 
     assert run(runtime.ensure()) == "ready"
-    assert run(runtime.ensure()) == "ready"  # religa uma vez só
-    assert [command[-1] for command in spawned] == (["-NoMtp"] if drops else [])
+    assert run(runtime.ensure()) == "ready"
+    assert spawned == ["sem mtp"]
+
+    alive[0], runtime._process = False, None  # desligado: a próxima partida tenta o MTP de novo
+    run(runtime.ensure())
+    assert spawned == ["sem mtp", "mtp"]
+
+
+def test_loading_falls_back_to_no_mtp_in_the_same_request(tmp_path, monkeypatch):
+    runtime, alive, spawned = _crowded_card(tmp_path, monkeypatch, crash_with_mtp=True)
+    alive[0] = False
+
+    assert run(runtime.ensure()) == "ready"
+    assert spawned == ["mtp", "sem mtp"]
+
+
+def test_the_model_waits_while_ollama_holds_another_one(tmp_path, monkeypatch):
+    runtime, alive, spawned = _crowded_card(tmp_path, monkeypatch)
+    alive[0] = False
+    monkeypatch.setattr(llama_runtime, "ollama_model", lambda: True)
+    monkeypatch.setattr(llama_runtime, "running_program", lambda _names: None)
+    runtime.settings = runtime.settings.with_overrides(llama_yield_to=("ffmpeg",))
+
+    with pytest.raises(LlamaError, match="Ollama"):
+        run(runtime.ensure())
+    assert spawned == []
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "busy"),
+    [
+        ("llama-server.exe", r"D:\Apps\Ollama\lib\ollama\llama-server.exe", True),
+        ("llama-server.exe", r"D:\NICKEL\data\llama.cpp\llama-server.exe", False),
+        ("ollama.exe", r"D:\Apps\Ollama\ollama.exe", False),
+    ],
+)
+def test_only_the_model_process_of_ollama_counts(monkeypatch, name, path, busy):
+    process = types.SimpleNamespace(info={"name": name}, exe=lambda: path)
+    monkeypatch.setattr(host.psutil, "process_iter", lambda _fields: [process])
+    assert host.ollama_model() is busy

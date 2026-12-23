@@ -78,6 +78,21 @@ def kill_tree(pid: int, timeout: float = 5.0) -> bool:
     return all(_ended(process, deadline) for process in alive)
 
 
+def ollama_model() -> bool:
+    """O Ollama está com um modelo na memória? O serviço dele fica sempre aberto; o que pesa é o processo do modelo."""
+    for process in psutil.process_iter(["name"]):
+        name = (process.info["name"] or "").lower()
+        if name.startswith("ollama_llama_server"):
+            return True
+        if name.startswith("llama-server"):
+            try:
+                if "ollama" in process.exe().lower():
+                    return True
+            except psutil.Error:
+                pass
+    return False
+
+
 def _ended(process: psutil.Process, deadline: float) -> bool:
     """Espera um processo sair, até `deadline`. No Windows, um que está fechando pode negar a espera."""
     try:
