@@ -8,6 +8,10 @@
   -IdleSeconds N: ocioso por N segundos, o servidor tira o modelo da memória e o recarrega no pedido seguinte.
   -CacheRam (MiB) limita o cache de prompts; o padrão do llama-server é 8192 e ele chega a ocupar tudo.
   -UBatch (tokens) é o lote de leitura do prompt. Medido em 23/12/2026: 141 tok/s com 512, 191 com 1024 e 221 com 2048. Reduza se faltar VRAM.
+  -Mtp aponta o modelo auxiliar que rascunha as próximas palavras; se o arquivo existir, ele entra. Medido em 23/12/2026: a escrita
+  vai de 18 para ~21 tok/s em texto e ~28 em resumos e ferramentas; a leitura cai de 245 para 198, porque o lote baixa para 1024.
+  Não aumente -NCpuMoe com ele: o Windows deixa a GPU usar só metade da RAM, e acima disso a leitura cai para ~12 tok/s.
+  -NoMtp desliga. O NICKEL usa isso sozinho quando falta memória na placa.
   -Vision carrega o mmproj na CPU: a VRAM já fica quase cheia com o modelo.
   O NICKEL chama este script sozinho no primeiro pedido (LLAMA_AUTOSTART). Use-o à mão só para testar.
   Sem mmap é o padrão (-Mmap liga). -NoMmap ainda é aceito, mas é obsoleto e não muda nada.
@@ -28,7 +32,9 @@ param(
     [int]$IdleSeconds = 0,
     [int]$CacheRam = 1024,
     [int]$Checkpoints = 8,
-    [int]$UBatch = 2048,
+    [int]$UBatch = 0,  # 0: 2048, ou 1024 com o MTP
+    [string]$Mtp = "D:\models\mtp-gemma-4-26B-A4B-it.gguf",
+    [switch]$NoMtp,
     [int]$ImageTokens = 280,
     [switch]$Check,   # só confere se o executável e os arquivos do modelo existem
     [switch]$KvQuant,
@@ -58,6 +64,14 @@ if ($Check) {
     exit 0
 }
 
+# Opções recentes: uma build antiga do llama.cpp recusaria a linha inteira por causa de uma delas.
+# No PowerShell 5.1, com "Stop", qualquer linha em stderr viraria erro fatal; daí o "Continue" só aqui.
+$ErrorActionPreference = "Continue"
+$help = (& $server.FullName --help 2>&1 | Out-String)
+$ErrorActionPreference = "Stop"
+$useMtp = -not $NoMtp -and $Mtp -and (Test-Path $Mtp) -and $help -match "draft-mtp"
+if ($UBatch -le 0) { $UBatch = if ($useMtp) { 1024 } else { 2048 } }
+
 $serverArgs = @(
     "-m", $Model,
     "--alias", $Alias,
@@ -67,15 +81,10 @@ $serverArgs = @(
     "-np", 1,                 # um slot só: o contexto inteiro vai para a conversa atual
     "-ngl", 99,
     "-b", 2048,
-    "-ub", $UBatch,          # lote de leitura: 2048 lê o prompt 57% mais rápido que o padrão (512)
+    "-ub", $UBatch,          # lote de leitura
     "--flash-attn", "on",
     "--jinja"                 # necessário para chamada de ferramentas (tool calling)
 )
-# Opções recentes: uma build antiga do llama.cpp recusaria a linha inteira por causa de uma delas.
-# No PowerShell 5.1, com "Stop", qualquer linha em stderr viraria erro fatal; daí o "Continue" só aqui.
-$ErrorActionPreference = "Continue"
-$help = (& $server.FullName --help 2>&1 | Out-String)
-$ErrorActionPreference = "Stop"
 function Add-IfSupported([string]$Flag, $Value) {
     if ($help -match [regex]::Escape($Flag)) { $script:serverArgs += @($Flag, $Value) }
     else { Write-Warning "$Flag não existe nesta build do llama.cpp; seguindo sem ela (get-llama.ps1 atualiza)." }
@@ -84,6 +93,7 @@ Add-IfSupported "--cache-ram" $CacheRam
 Add-IfSupported "--ctx-checkpoints" $Checkpoints
 Add-IfSupported "--cors-origins" "localhost"  # páginas de outros sites não falam com o modelo
 if ($IdleSeconds -gt 0) { Add-IfSupported "--sleep-idle-seconds" $IdleSeconds }
+if ($useMtp) { $serverArgs += @("--spec-type", "draft-mtp", "-md", $Mtp, "--spec-draft-n-max", 2, "--spec-draft-ngl", 99, "--spec-draft-n-ubatch", 256) }
 if ($NCpuMoe -lt 0) { $serverArgs += "--cpu-moe" } else { $serverArgs += @("--n-cpu-moe", $NCpuMoe) }
 if ($Threads -gt 0) { $serverArgs += @("-t", $Threads) }
 if ($KvQuant) { $serverArgs += @("--cache-type-k", "q8_0", "--cache-type-v", "q8_0") }

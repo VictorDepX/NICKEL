@@ -270,3 +270,34 @@ def test_running_program_matches_by_prefix_and_ignores_own_children(monkeypatch)
     assert seen(process("FFmpeg-win-x86_64-v7.1.exe", 1, 60)) == "FFmpeg-win-x86_64-v7.1.exe"
     assert seen(process("ffmpeg.exe", os.getpid(), 60)) is None  # conversão da própria fala
     assert seen(process("ffmpeg.exe", 1, 1), process("chrome.exe", 1, 60)) is None
+
+
+def test_mtp_can_be_turned_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_runtime.sys, "platform", "win32")
+    assert "-NoMtp" not in start_command(_settings(tmp_path))
+    assert "-NoMtp" in start_command(_settings(tmp_path, llama_mtp=False))
+
+
+@pytest.mark.parametrize(("log", "drops"), [(b"E srv decode() failed: ErrorOutOfDeviceMemory\n", True), (b"I srv ok\n", False)])
+def test_the_model_restarts_without_mtp_when_the_card_runs_out_of_memory(tmp_path, monkeypatch, log, drops):
+    alive, spawned = [True], []
+    runtime = LlamaRuntime(
+        _settings(tmp_path, llama_min_free_gb=0, llama_yield_to=()),
+        _audit(),
+        command=["powershell.exe", "-File", str(llama_runtime.START_SCRIPT)],
+        transport=httpx.MockTransport(lambda request: _responses(health=200 if alive[0] else 404)(request)),
+    )
+    runtime.log_path.parent.mkdir(parents=True)
+    runtime.log_path.write_bytes(log)
+    monkeypatch.setattr(runtime, "_stop", lambda: alive.__setitem__(0, False) or True)
+
+    def popen(command, **_):
+        spawned.append(command)
+        alive[0] = True
+        return types.SimpleNamespace(poll=lambda: None, pid=1)
+
+    monkeypatch.setattr(llama_runtime.subprocess, "Popen", popen)
+
+    assert run(runtime.ensure()) == "ready"
+    assert run(runtime.ensure()) == "ready"  # religa uma vez só
+    assert [command[-1] for command in spawned] == (["-NoMtp"] if drops else [])

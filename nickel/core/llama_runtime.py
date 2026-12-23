@@ -44,6 +44,7 @@ START_TIMEOUT = 240.0  # segundos: a carga leva de 30 s a 2 min
 POLL = 0.5
 RENDER_POLL = 5.0
 CRITICAL_FREE_GB = 1.0  # abaixo disso, nem espera o turno em curso terminar
+NO_VRAM = "faltou memória na placa de vídeo: religo o modelo sem o rascunho (MTP), um pouco mais lento e com mais folga"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _PROVIDERS = {"llamacpp", "llama.cpp", "llama-server"}
 
@@ -68,7 +69,7 @@ def start_command(settings: "Settings") -> list[str] | None:
         "-Alias", settings.llm_model,
         "-IdleSeconds", str(max(0, settings.llama_idle_minutes) * 60),
     ]
-    return command
+    return command if settings.llama_mtp else [*command, "-NoMtp"]
 
 
 def missing_files(settings: "Settings") -> str | None:
@@ -110,6 +111,8 @@ class LlamaRuntime:
         self._client = httpx.AsyncClient(timeout=3.0, transport=transport)
         self._process: subprocess.Popen | None = None
         self._lock = asyncio.Lock()
+        self._mtp = settings.llama_mtp and str(START_SCRIPT) in (self.command or [])
+        self._dropped_mtp = False  # faltou memória na placa com o MTP ligado
 
     @classmethod
     def from_settings(cls, settings: "Settings", audit: "AuditLog") -> "LlamaRuntime | None":
@@ -150,6 +153,11 @@ class LlamaRuntime:
         """Garante um servidor respondendo. Devolve `ready` ou `sleeping` (o próximo pedido recarrega o modelo)."""
         async with self._lock:  # duas mensagens juntas não sobem dois servidores
             state = await self.state()
+            if self._mtp and not self._dropped_mtp and state != "starting" and await asyncio.to_thread(self._ran_out_of_vram):
+                self._dropped_mtp = True  # sem o rascunho sobra memória na placa; volta quando o NICKEL reiniciar
+                self.audit.record("model", self.settings.llm_model, "error", {"detail": NO_VRAM})
+                await asyncio.to_thread(self._stop)
+                state = "off"
             if state in {"off", "sleeping"}:
                 await self._check_room()
             if state in {"ready", "sleeping"} and not self._wrong_vision(state, vision):
@@ -255,7 +263,11 @@ class LlamaRuntime:
         try:
             with open(self.log_path, "wb") as output:
                 self._process = subprocess.Popen(
-                    [*self.command, "-Vision"] if vision and self.vision_on_demand else self.command,
+                    [
+                        *self.command,
+                        *(["-Vision"] if vision and self.vision_on_demand else []),
+                        *(["-NoMtp"] if self._dropped_mtp else []),
+                    ],
                     stdin=subprocess.DEVNULL,
                     stdout=output,
                     stderr=subprocess.STDOUT,
@@ -272,6 +284,15 @@ class LlamaRuntime:
                 raise LlamaError(f"o llama-server encerrou ao iniciar: {self._log_tail()}")
             await asyncio.sleep(POLL)
         raise LlamaError(f"o llama-server não ficou pronto em {self.start_timeout:.0f} s (veja {self.log_path})")
+
+    def _ran_out_of_vram(self) -> bool:
+        """A execução atual (ou a última) do llama-server ficou sem memória na placa?"""
+        try:
+            with open(self.log_path, "rb") as file:
+                file.seek(max(0, file.seek(0, 2) - 65536))
+                return b"ErrorOutOfDeviceMemory" in file.read()
+        except OSError:
+            return False
 
     def _log_tail(self) -> str:
         try:

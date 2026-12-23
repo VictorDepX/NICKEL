@@ -10,14 +10,19 @@ param(
     [ValidateSet("IQ4_XS", "IQ4_NL", "Q4_K_S", "Q4_K_M", "IQ3_XXS", "IQ3_M")]
     [string]$Quant = "IQ4_XS",
     [switch]$WithVision,
-    [switch]$OnlyVision  # só o mmproj, quando o modelo já foi baixado
+    [switch]$OnlyVision,  # só o mmproj, quando o modelo já foi baixado
+    [switch]$OnlyMtp  # só o modelo auxiliar que acelera a escrita (~460 MB, repositório unsloth)
 )
 $ErrorActionPreference = "Stop"
 $repo = "https://huggingface.co/bartowski/google_gemma-4-26B-A4B-it-GGUF/resolve/main"
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 
 $files = @()
-if (-not $OnlyVision) { $files += "google_gemma-4-26B-A4B-it-$Quant.gguf" }
+if (-not $OnlyVision -and -not $OnlyMtp) { $files += "google_gemma-4-26B-A4B-it-$Quant.gguf" }
+if ($OnlyMtp) {
+    $repo = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main"
+    $files += "mtp-gemma-4-26B-A4B-it.gguf"
+}
 if ($WithVision -or $OnlyVision) { $files += "mmproj-google_gemma-4-26B-A4B-it-f16.gguf" }
 
 foreach ($name in $files) {
