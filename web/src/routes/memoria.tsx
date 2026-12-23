@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SearchIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
+import { PinIcon, SearchIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -16,12 +16,14 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Toggle } from "@/components/ui/toggle";
 import { APP_STATE_KEY } from "@/hooks/use-app-state";
 import { useResolvePending } from "@/hooks/use-resolve-pending";
 import { usePending } from "@/hooks/use-shell-data";
 import {
   forgetMemory,
   getMemory,
+  pinMemory,
   type MemoryEntry,
   type PendingAction,
 } from "@/lib/api";
@@ -135,6 +137,20 @@ export default function Memoria() {
     onSettled: refresh,
   });
 
+  const pin = useMutation({
+    mutationFn: ({ key, pinned }: { key: string; pinned: boolean }) => pinMemory(key, pinned),
+    onMutate: ({ key, pinned }) => {
+      const previous = queryClient.getQueryData<MemoryEntry[]>(MEMORY_KEY);
+      queryClient.setQueryData<MemoryEntry[]>(MEMORY_KEY, (list) => list?.map((e) => (e.key === key ? { ...e, pinned } : e)));
+      return { previous };
+    },
+    onError: (err, _vars, context) => {
+      queryClient.setQueryData(MEMORY_KEY, context?.previous);
+      toast.error(`Falha ao marcar: ${errorText(err)}`);
+    },
+    onSettled: refresh,
+  });
+
   const forgetAll = useMutation({
     mutationFn: async () => {
       for (const entry of entries ?? []) await forgetMemory(entry.key);
@@ -209,6 +225,15 @@ export default function Memoria() {
                 {entry.created_at && (
                   <span className="hidden shrink-0 pt-0.5 text-xs text-subtle-foreground sm:inline">{savedDate(entry.created_at)}</span>
                 )}
+                <Toggle
+                  pressed={entry.pinned === true}
+                  onPressedChange={(pinned) => pin.mutate({ key: entry.key, pinned })}
+                  aria-label={`Usar sempre ${entry.key}`}
+                  title="Sempre: acompanha toda mensagem, mesmo com muitas memórias guardadas"
+                  className="size-11 min-w-0 shrink-0 p-0 text-muted-foreground data-[state=on]:text-accent-foreground md:size-9"
+                >
+                  <PinIcon aria-hidden="true" className={entry.pinned ? "fill-current" : undefined} />
+                </Toggle>
                 <ConfirmDelete
                   trigger={
                     <Button

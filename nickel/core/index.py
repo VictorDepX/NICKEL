@@ -17,8 +17,8 @@ from typing import Any
 SCHEMA_VERSION = "1"
 CHUNK_CHARS = 1500
 _CANDIDATES = 60  # quantos trechos cada lista leva para a fusão
-# Escolhidos em 50 perguntas reais em português (Quati, 1.896 trechos julgados): palavras acertam o 1º em 28%,
-# significado em 52% e a fusão em 64%; entre os 3 primeiros, 58%, 80% e 82%.
+# Escolhidos em 50 perguntas reais em português (Quati, 1.896 trechos julgados): a 1ª resposta é boa em 28%
+# só com palavras, 50% só com significado e 62% com a fusão; entre as 3 primeiras, 58%, 80% e 78%.
 _RRF_K = 60
 _MEANING_WEIGHT = 1.5
 
@@ -86,13 +86,17 @@ def split_chunks(text: str, limit: int = CHUNK_CHARS) -> list[Chunk]:
         else:
             sections[-1][1].append(line)
     chunks: list[Chunk] = []
-    for heading, lines in sections:
-        for piece in _pack("\n".join(lines).strip(), limit):
-            chunks.append(Chunk(heading, piece))
+    for index, (heading, lines) in enumerate(sections):
+        pieces = _pack("\n".join(lines).strip(), limit)
+        if not pieces and heading:
+            follower = sections[index + 1][0] if index + 1 < len(sections) else ""
+            if not follower.startswith(f"{heading} › "):  # título sem texto nem subtítulo: ele mesmo é o conteúdo
+                pieces = [heading.rsplit(" › ", 1)[-1]]
+        chunks.extend(Chunk(heading, piece) for piece in pieces)
     return chunks
 
 
-def _pack(body: str, limit: int) -> Iterable[str]:
+def _pack(body: str, limit: int) -> list[str]:
     """Junta linhas até `limit`, preferindo quebrar em parágrafo; linha maior que o limite é partida em espaço."""
     if len(body) <= limit:
         return [body] if body else []

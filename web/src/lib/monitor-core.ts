@@ -101,6 +101,10 @@ export interface RunSummary {
   replyChars: number | null;
   error: string | null;
   fakeAction: string | null;
+  /** Memórias e arquivos que foram com a mensagem. */
+  memories: string[] | null;
+  memoriesTotal: number | null;
+  files: string[] | null;
 }
 
 export interface RunPhase {
@@ -388,7 +392,7 @@ export function runSummary(events: AuditEvent[]): RunSummary {
     messages: null, history: null, tools: null, systemChars: null, estTokens: null,
     promptTokens: null, completionTokens: null, tokensPerSecond: null,
     toolCalls: [], errors: 0, steps: null, durationMs: null, replyChars: null, error: null,
-    fakeAction: null,
+    fakeAction: null, memories: null, memoriesTotal: null, files: null,
   };
   for (const e of byId(events)) {
     const d = e.detail || {};
@@ -410,6 +414,9 @@ export function runSummary(events: AuditEvent[]): RunSummary {
         s.tools = d.tools ?? null;
         s.systemChars = d.system_chars ?? null;
         s.estTokens = d.est_tokens ?? null;
+        s.memories = d.memories ?? null;
+        s.memoriesTotal = d.memories_total ?? null;
+        s.files = d.files ?? null;
         break;
       case "llm/start":
         s.llmCalls += 1;
@@ -492,7 +499,16 @@ export function eventHint(e: AuditEvent): string {
   switch (`${e.kind}/${e.status}`) {
     case "turn/start": return [d.channel && `canal ${d.channel}`, d.workspace, d.chars != null && `${d.chars} caracteres`].filter(Boolean).join(" · ");
     case "route/resolved": return [d.workspace, d.command, d.switched && "trocou de área"].filter(Boolean).join(" · ");
-    case "prompt/built": return `${num(d.messages)} mensagens · ~${num(d.est_tokens)} tokens`;
+    case "prompt/built": return [
+      `${num(d.messages)} mensagens`,
+      `~${num(d.est_tokens)} tokens`,
+      d.files?.length && `arquivo: ${d.files.join(", ")}`,
+      d.memories?.length && `memória: ${d.memories.length < d.memories_total ? d.memories.join(", ") : "todas"}`,
+    ].filter(Boolean).join(" · ");
+    case "index/updated": return `${num(d.notes)} notas · ${num(d.changed)} alteradas · ${num(d.removed)} removidas`;
+    case "index/downloading": return "baixando o modelo de busca";
+    case "index/ready": return `${num(d.embedded)} trechos indexados`;
+    case "index/error": return d.detail || "";
     case "llm/start": return [d.step != null && `passo ${d.step}`, d.model, d.backend].filter(Boolean).join(" · ");
     case "llm/done": return [
       d.completion_tokens != null && `${num(d.completion_tokens)} tokens`,

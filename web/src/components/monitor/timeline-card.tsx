@@ -133,6 +133,8 @@ function TurnSummary({ events, runId }: { events: AuditEvent[]; runId: string | 
               ["Histórico", s.history != null ? num(s.history) : null],
               ["Ferramentas disponíveis", s.tools != null ? num(s.tools) : null],
               ["Prompt do sistema", s.systemChars != null ? `${num(s.systemChars)} caracteres` : null],
+              ["Memórias usadas", s.memories?.length ? `${s.memories.join(", ")} (${s.memories.length} de ${num(s.memoriesTotal)})` : null],
+              ["Arquivos", s.files?.length ? s.files.join(", ") : null],
               ["Tokens estimados do prompt", s.estTokens != null ? num(s.estTokens) : null],
               ["Tokens do prompt", s.promptTokens != null ? num(s.promptTokens) : null],
               ["Tokens gerados", s.completionTokens != null ? num(s.completionTokens) : null],

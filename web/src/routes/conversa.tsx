@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BrainIcon, ImagePlusIcon, MicIcon, Volume2Icon } from "lucide-react";
+import { BrainIcon, MicIcon, PaperclipIcon, Volume2Icon } from "lucide-react";
 import { useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
 import {
@@ -19,7 +19,8 @@ import {
   PromptInputTools,
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input";
-import { ChatMessage, NO_IMAGE_TEXT, VOICE_OFF_TITLE } from "@/components/chat/chat-message";
+import { ChatMessage, NO_FILE_TEXT, NO_IMAGE_TEXT, VOICE_OFF_TITLE } from "@/components/chat/chat-message";
+import { FileDraft } from "@/components/chat/file-chips";
 import { ImageDraft } from "@/components/chat/image-draft";
 import { ConfirmationCard } from "@/components/chat/confirmation-card";
 import { StatusLine, useNow } from "@/components/chat/status-line";
@@ -30,6 +31,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { APP_STATE_KEY, useAppState } from "@/hooks/use-app-state";
 import { useEvents } from "@/hooks/use-events";
+import { useFileDraft, type DraftFile } from "@/hooks/use-file-draft";
 import { useImageDraft } from "@/hooks/use-image-draft";
 import { useResolvePending } from "@/hooks/use-resolve-pending";
 import { PENDING_KEY, usePending, useWorkspaces } from "@/hooks/use-shell-data";
@@ -45,7 +47,8 @@ import {
 import { activityPlacement, lastServerId, pendingLocals, turnAnchor, turnView, type LocalMessage } from "@/lib/chat-turn";
 import { chatStatus, type AuditEvent } from "@/lib/monitor-core";
 import { MESSAGES_KEY, readThink, writeThink } from "@/lib/conversa-prefs";
-import { MAX_IMAGES, imageFiles, type DraftImage } from "@/lib/images";
+import { FILE_EXTENSIONS, documentFiles } from "@/lib/files";
+import { imageFiles, type DraftImage } from "@/lib/images";
 import { cn } from "@/lib/utils";
 
 export const PREFERENCES_KEY = ["preferences"] as const;
@@ -107,6 +110,7 @@ export default function Conversa() {
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
   const [locals, setLocals] = useState<LocalMessage[]>([]);
   const photos = useImageDraft();
+  const documents = useFileDraft();
   const fileInput = useRef<HTMLInputElement>(null);
   const [thinkChoice, setThinkChoice] = useState<boolean | null>(readThink);
 
@@ -115,6 +119,8 @@ export default function Conversa() {
   const voiceOn = Boolean(appState?.voice?.tts?.provider);
   const micAvailable = appState?.voice?.available === true;
   const noVision = appState?.llm.runtime?.vision === false;
+  const attachFull = documents.full && (noVision || photos.full);
+  const canSaveFiles = appState?.obsidian.available === true;
   const workspaceName = workspaces?.items.find((w) => w.id === workspaceId)?.name ?? (workspaceId || "geral");
 
   const status = chatStatus(state, 0);
@@ -138,13 +144,16 @@ export default function Conversa() {
     },
   });
 
-  const addLocal = (role: LocalMessage["role"], content: string, images: DraftImage[] = []): LocalMessage => {
+  const addLocal = (role: LocalMessage["role"], content: string, images: DraftImage[] = [], files: DraftFile[] = []): LocalMessage => {
     const local: LocalMessage = {
       key: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       role,
       content,
       created_at: new Date().toISOString(),
-      attachments: images.map((image) => ({ type: "image" as const, url: image.url })),
+      attachments: [
+        ...images.map((image) => ({ type: "image" as const, url: image.url })),
+        ...files.map(({ file, name, size }) => ({ type: "file" as const, id: file?.id, name, size, pages: file?.pages })),
+      ],
       afterId: lastServerId(messages.data),
     };
     setLocals((prev) => [...prev, local]);
@@ -161,17 +170,33 @@ export default function Conversa() {
     }
   };
 
+  /** Fotos e documentos do seletor, do soltar ou do colar. */
+  const attach = (list: File[]) => {
+    const pictures = imageFiles(list);
+    if (pictures.length && noVision) toast.warning("O modelo está sem visão (LLM_VISION no .env).");
+    else if (pictures.length) void photos.add(pictures);
+    void documents.add(list);
+  };
+
   const handleSubmit = async ({ text: raw }: PromptInputMessage) => {
     const value = (raw ?? text).trim();
     const images = photos.images;
-    if ((!value && !images.length) || sending) return;
+    const files = documents.files;
+    if ((!value && !images.length && !files.length) || sending || documents.busy) return;
     setError(null);
     setSending(true);
     setText("");
     photos.set([]);
-    const mine = addLocal("user", value || NO_IMAGE_TEXT, images);
+    documents.set([]);
+    const mine = addLocal("user", value || (images.length ? NO_IMAGE_TEXT : NO_FILE_TEXT), images, files);
     try {
-      const reply = await sendChat({ text: value, think: thinkChoice, speak: preferences.data?.speak, ...(images.length ? { images: images.map((image) => image.url) } : {}) });
+      const reply = await sendChat({
+        text: value,
+        think: thinkChoice,
+        speak: preferences.data?.speak,
+        ...(images.length ? { images: images.map((image) => image.url) } : {}),
+        ...(files.length ? { files: files.flatMap((item) => item.file?.id ?? []) } : {}),
+      });
       if (reply.text.trim()) addLocal("assistant", reply.text);
       void queryClient.invalidateQueries({ queryKey: APP_STATE_KEY });
       // O servidor grava a mensagem (às vezes sem o comando de área): com o histórico novo, a otimista sai.
@@ -180,6 +205,7 @@ export default function Conversa() {
       setLocals((prev) => prev.filter((m) => m.key !== mine.key));
       setText((current) => (current.trim() ? current : value)); // não apaga o que foi digitado durante o envio
       photos.set((current) => (current.length ? current : images));
+      if (files.length) documents.set(files);
       setError({ title: "Falha ao enviar", message: errorText(err) });
       void syncMessages();
     } finally {
@@ -279,6 +305,7 @@ export default function Conversa() {
                 message={message}
                 durationMs={i === anchor ? turn?.durationMs : null}
                 tokensPerSecond={i === anchor ? turn?.tokensPerSecond : null}
+                canSaveFiles={canSaveFiles}
                 hideTools={i === anchor && Boolean(turn?.tools.length)}
                 voiceOn={voiceOn}
                 onListen={listen}
@@ -322,21 +349,22 @@ export default function Conversa() {
           onDrop={(e) => {
             if (!e.dataTransfer?.types?.includes("Files")) return; // texto solto segue nativo
             e.preventDefault();
-            if (!noVision) void photos.add(e.dataTransfer.files);
+            attach(Array.from(e.dataTransfer.files));
           }}
         >
           <ImageDraft images={photos.images} onRemove={photos.remove} />
+          <FileDraft files={documents.files} onRemove={documents.remove} />
           <PromptInputBody>
             <PromptInputTextarea
               aria-label="Mensagem para o NICKEL"
               value={text}
               onChange={(e) => setText(e.currentTarget.value)}
               onPaste={(e) => {
-                const files = imageFiles(e.clipboardData?.files);
+                const files = Array.from(e.clipboardData?.files ?? []);
                 // Copiar células do Excel traz texto e uma imagem: nesse caso, o que se quer é o texto.
-                if (!files.length || noVision || e.clipboardData.getData("text/plain")) return;
+                if (!files.length || (!documentFiles(files).length && e.clipboardData.getData("text/plain"))) return;
                 e.preventDefault();
-                void photos.add(files);
+                attach(files);
               }}
               className="min-h-12 px-4 text-[15px]"
             />
@@ -363,37 +391,37 @@ export default function Conversa() {
               <input
                 ref={fileInput}
                 type="file"
-                accept="image/*"
+                accept={[...(noVision ? [] : ["image/*"]), ...FILE_EXTENSIONS].join(",")}
                 multiple
                 className="hidden"
-                aria-label="Escolher fotos"
+                aria-label="Escolher arquivos"
                 tabIndex={-1}
                 onChange={(e) => {
-                  void photos.add(Array.from(e.currentTarget.files ?? []));
-                  e.currentTarget.value = ""; // permite escolher a mesma foto de novo
+                  attach(Array.from(e.currentTarget.files ?? []));
+                  e.currentTarget.value = ""; // permite escolher o mesmo arquivo de novo
                 }}
               />
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <span tabIndex={noVision || photos.full ? 0 : -1} className="inline-flex rounded-full">
+                  <span tabIndex={attachFull ? 0 : -1} className="inline-flex rounded-full">
                     <PromptInputButton
-                      aria-label="Anexar foto"
-                      disabled={noVision || photos.full}
+                      aria-label="Anexar"
+                      disabled={attachFull}
                       onClick={() => fileInput.current?.click()}
                       className="size-11 rounded-full"
                     >
-                      <ImagePlusIcon className="size-5" aria-hidden="true" />
+                      <PaperclipIcon className="size-5" aria-hidden="true" />
                     </PromptInputButton>
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {noVision ? "O modelo está sem visão (LLM_VISION no .env)" : photos.full ? `Até ${MAX_IMAGES} fotos` : "Anexe, cole ou solte uma foto"}
+                  {attachFull ? "Limite de anexos desta mensagem" : noVision ? "Anexe um arquivo (fotos exigem LLM_VISION no .env)" : "Anexe, cole ou solte fotos e arquivos"}
                 </TooltipContent>
               </Tooltip>
             </PromptInputTools>
             <PromptInputSubmit
               status={sending ? "submitted" : undefined}
-              disabled={sending || (!text.trim() && !photos.images.length)}
+              disabled={sending || documents.busy || (!text.trim() && !photos.images.length && !documents.files.length)}
               className="size-11 rounded-full"
             />
           </PromptInputFooter>

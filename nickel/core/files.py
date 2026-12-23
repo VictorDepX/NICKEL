@@ -262,7 +262,8 @@ class FileStore:
 
     async def passages(self, file_id: str, query: str) -> str:
         """Trechos do arquivo longo ligados à pergunta, para acompanhar a mensagem em que ele chegou."""
-        await self.library.embed_pending(source="file", limit=64)  # até ~4 s; o resto segue em segundo plano
+        if self.library.index.counts("file")["pending"] <= 64:  # até ~4 s; acima disso, só palavras até o índice terminar
+            await self.library.embed_pending(source="file", limit=64)
         hits = await self.library.search_file(file_id, query, limit=PASSAGES)
         if not hits:
             return ""

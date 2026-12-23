@@ -22,7 +22,6 @@ TOKENIZER_FILE = "tokenizer.json"
 MODEL_ID = f"e5-small-int8@{REVISION[:8]}"
 _PACKAGES = ("onnxruntime", "tokenizers", "numpy", "huggingface_hub")
 _MAX_TOKENS = 512
-BATCH = 8
 
 
 class Embedder:
@@ -68,11 +67,11 @@ class Embedder:
         from tokenizers import Tokenizer
 
         tokenizer = Tokenizer.from_file(str(self.directory / TOKENIZER_FILE))
+        tokenizer.no_padding()
         tokenizer.enable_truncation(_MAX_TOKENS)
-        tokenizer.enable_padding()
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = self.threads
-        options.enable_cpu_mem_arena = False  # sem isto, a RAM do maior lote nunca volta
+        options.enable_cpu_mem_arena = False  # sem isto, a RAM do maior texto nunca volta
         session = onnxruntime.InferenceSession(
             str(self.directory / MODEL_FILE), options, providers=["CPUExecutionProvider"]
         )
@@ -84,21 +83,15 @@ class Embedder:
 
         with self._lock:
             self._load()
-            order = sorted(range(len(texts)), key=lambda i: len(texts[i]))  # lotes de tamanho parecido
-            rows: list[Any] = [None] * len(texts)
-            for start in range(0, len(order), BATCH):
-                picked = order[start : start + BATCH]
-                encoded = self._tokenizer.encode_batch([texts[i] for i in picked])
-                ids = np.array([item.ids for item in encoded], dtype=np.int64)
-                mask = np.array([item.attention_mask for item in encoded], dtype=np.int64)
-                feed = {"input_ids": ids, "attention_mask": mask}
+            rows = []
+            for text in texts:  # um por vez: na CPU, lotes foram mais lentos e gastaram até 130 MB a mais
+                encoded = self._tokenizer.encode(text)
+                ids = np.array([encoded.ids], dtype=np.int64)
+                feed = {"input_ids": ids, "attention_mask": np.ones_like(ids)}
                 if "token_type_ids" in self._inputs:
                     feed["token_type_ids"] = np.zeros_like(ids)
-                hidden = self._session.run(None, feed)[0]
-                pooled = (hidden * mask[..., None]).sum(1) / mask.sum(1, keepdims=True)
-                pooled /= np.linalg.norm(pooled, axis=1, keepdims=True)
-                for index, vector in zip(picked, pooled.astype(np.float32)):
-                    rows[index] = vector
+                vector = self._session.run(None, feed)[0][0].mean(0)
+                rows.append((vector / np.linalg.norm(vector)).astype(np.float32))
             self._used_at = time.monotonic()
             return np.stack(rows)
 

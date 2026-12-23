@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CopyIcon, Volume2Icon } from "lucide-react";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { SentFile, type SentFileData } from "@/components/chat/file-chips";
 import type { MessageAttachment } from "@/lib/api";
 import { messageTime } from "@/lib/chat-turn";
 import { formatDuration, num } from "@/lib/monitor-core";
@@ -27,6 +28,8 @@ interface ChatMessageProps {
   onCopy?: (text: string) => void;
   /** O turno atual já mostra os blocos de ferramenta desta resposta. */
   hideTools?: boolean;
+  /** Há vault: arquivos enviados ganham "Salvar no vault". */
+  canSaveFiles?: boolean;
 }
 
 const URL_RE = /(https?:\/\/[^\s<]+)/g;
@@ -56,6 +59,7 @@ function toolItems(attachments: MessageAttachment[] | undefined) {
 
 /** Texto que o servidor grava quando a foto vai sozinha: com a foto na tela, ele só repetiria o óbvio. */
 export const NO_IMAGE_TEXT = "(imagem sem legenda)";
+export const NO_FILE_TEXT = "(arquivo sem pergunta)";
 
 function Photo({ url }: { url: string | undefined }) {
   const [gone, setGone] = useState(!url);
@@ -68,13 +72,15 @@ function Photo({ url }: { url: string | undefined }) {
 }
 
 /** Uma mensagem da conversa: usuário em balão à direita; NICKEL sem balão, em markdown, com meta e ações. */
-export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = true, onListen, onCopy, hideTools = false }: ChatMessageProps) {
+export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = true, onListen, onCopy, hideTools = false, canSaveFiles = false }: ChatMessageProps) {
   const system = message.channel === "lembrete" || message.role === "system";
   const from = message.role === "user" && !system ? "user" : "assistant";
   const tools = hideTools ? [] : toolItems(message.attachments);
   const photos = (message.attachments ?? []).filter((a) => a.type === "image") as { url?: string }[];
+  const files = (message.attachments ?? []).filter((a) => a.type === "file") as SentFileData[];
   const audio = (message.attachments ?? []).some((a) => a.type === "audio");
-  const text = photos.length && message.content === NO_IMAGE_TEXT ? "" : message.content;
+  const placeholder = (photos.length && message.content === NO_IMAGE_TEXT) || (files.length && message.content === NO_FILE_TEXT);
+  const text = placeholder ? "" : message.content;
   const meta = [
     message.channel ? CHANNELS[message.channel] ?? message.channel : null,
     messageTime(message.created_at),
@@ -89,6 +95,13 @@ export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = tr
           <div className="flex flex-wrap gap-2">
             {photos.map((photo, i) => (
               <Photo key={photo.url ?? i} url={photo.url} />
+            ))}
+          </div>
+        ) : null}
+        {files.length ? (
+          <div className="flex flex-col items-start gap-2" aria-label="Arquivos enviados">
+            {files.map((file, i) => (
+              <SentFile key={file.id ?? i} file={file} canSave={canSaveFiles} />
             ))}
           </div>
         ) : null}

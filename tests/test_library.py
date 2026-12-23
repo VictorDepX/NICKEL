@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from nickel.core import library as library_module
 from nickel.core.agent import Agent, Turn
 from nickel.core.embedder import Embedder
 from nickel.core.index import Chunk, SearchIndex, keywords, split_chunks
@@ -77,6 +78,13 @@ def test_long_sections_are_split_without_losing_text():
     assert max(len(chunk.text) for chunk in chunks) <= 1500
     joined = " ".join(chunk.text for chunk in chunks)
     assert joined.split() == text.removeprefix("# A\n").split()
+
+
+def test_empty_notes_and_bare_headings_are_still_found(services, vault):
+    write(vault, "Orçamento catraca.md", "")
+    write(vault, "Lista.md", "# Pendências\n## Trocar torneira\n## Comprar tinta\nazul")
+    assert run(services.library.search_notes("catraca"))[0].title == "Orçamento catraca"
+    assert run(services.library.search_notes("torneira"))[0].heading == "Pendências › Trocar torneira"
 
 
 def test_frontmatter_tags_become_searchable_text():
@@ -163,6 +171,21 @@ def test_index_is_rebuilt_when_corrupted_but_not_when_locked(tmp_path):
     finally:
         SearchIndex._connect = original
     assert SearchIndex(path).counts("note")["documents"] == 1
+
+
+def test_background_indexing_waits_for_memory_and_for_the_agent(semantic, vault, monkeypatch):
+    write(vault, "Pets.md", "O felino.")
+    run(semantic.sync_notes())
+    free, waits = [0, 10**12], []
+    monkeypatch.setattr(library_module, "free_ram", lambda: free[0])
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        free.pop(0) if len(free) > 1 else setattr(semantic, "busy", lambda: False)
+
+    monkeypatch.setattr(library_module.asyncio, "sleep", sleep)
+    semantic.busy = lambda: len(waits) == 1
+    assert run(semantic.embed_pending()) == 3 and waits == [30, 1]
 
 
 def test_new_embedding_model_discards_old_vectors(semantic, vault):

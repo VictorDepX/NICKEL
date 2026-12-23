@@ -8,7 +8,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
   return {
-    ApiError: actual.ApiError, getMemory: vi.fn(), forgetMemory: vi.fn(), getPending: vi.fn(),
+    ApiError: actual.ApiError, getMemory: vi.fn(), pinMemory: vi.fn(), forgetMemory: vi.fn(), getPending: vi.fn(),
     confirmPending: vi.fn(), cancelPending: vi.fn(),
   };
 });
@@ -58,4 +58,15 @@ test("confirmações de memory_save aparecem com Guardar e protegem o clique dup
   fireEvent.click(guardar);
   await waitFor(() => expect(api.confirmPending).toHaveBeenCalledTimes(1));
   expect(api.confirmPending).toHaveBeenCalledWith("p1");
+});
+
+test("marcar 'sempre' muda na hora e volta se falhar", async () => {
+  vi.mocked(api.pinMemory).mockRejectedValueOnce(new Error("offline"));
+  renderWithProviders(<Memoria />);
+  const toggle = await screen.findByRole("button", { name: "Usar sempre cor favorita" });
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(toggle);
+  expect(api.pinMemory).not.toHaveBeenCalledWith("cor favorita", false);
+  await waitFor(() => expect(api.pinMemory).toHaveBeenCalledWith("cor favorita", true));
+  await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
 });

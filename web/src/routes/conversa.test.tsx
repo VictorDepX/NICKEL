@@ -32,6 +32,10 @@ vi.mock("@/lib/api", async () => {
     ttsSpeak: vi.fn(),
     ttsStop: vi.fn(),
     toggleVoice: vi.fn(),
+    uploadFile: vi.fn(),
+    deleteFile: vi.fn(),
+    saveFile: vi.fn(),
+    fileUrl: actual.fileUrl,
   };
 });
 
@@ -249,7 +253,7 @@ const photo = (name = "gato.png") => new File(["x"], name, { type: "image/png" }
 test("foto anexada vira miniatura, vai com a mensagem e pode ir sem texto", async () => {
   renderWithProviders(<Conversa />, "/conversa");
   await screen.findByText(/Geral/);
-  fireEvent.change(screen.getByLabelText("Escolher fotos"), { target: { files: [photo()] } });
+  fireEvent.change(screen.getByLabelText("Escolher arquivos"), { target: { files: [photo()] } });
   expect(await screen.findByRole("img", { name: "gato.png" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
   await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1));
@@ -273,20 +277,72 @@ test("foto volta para o campo se o envio falhar", async () => {
   vi.mocked(api.sendChat).mockRejectedValue(new api.ApiError(422, "Imagem grande demais: o limite é 8 MB."));
   renderWithProviders(<Conversa />, "/conversa");
   await screen.findByText(/Geral/);
-  fireEvent.change(screen.getByLabelText("Escolher fotos"), { target: { files: [photo()] } });
+  fireEvent.change(screen.getByLabelText("Escolher arquivos"), { target: { files: [photo()] } });
   await screen.findByRole("img", { name: "gato.png" });
   fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Imagem grande demais");
   expect(screen.getByRole("img", { name: "gato.png" })).toBeInTheDocument();
 });
 
-test("modelo sem visão desabilita o botão de foto", async () => {
+test("modelo sem visão recusa a foto, mas aceita documentos", async () => {
+  vi.mocked(api.uploadFile).mockResolvedValue(uploaded);
   vi.mocked(api.getState).mockResolvedValue({
     ...withVoice(),
     llm: { ok: true, model: "gemma", runtime: { state: "ready", vision: false, idle_minutes: 20 } },
   });
   renderWithProviders(<Conversa />, "/conversa");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Anexar foto" })).toBeDisabled());
+  const input = await screen.findByLabelText("Escolher arquivos");
+  await waitFor(() => expect(input).not.toHaveAttribute("accept", expect.stringContaining("image/*")));
+  fireEvent.change(input, { target: { files: [photo(), contract()] } });
+  expect(await screen.findByText("4 páginas · 120 KB")).toBeInTheDocument();
+  expect(screen.queryByRole("img", { name: "gato.png" })).toBeNull();
+});
+
+const contract = () => new File(["%PDF"], "contrato.pdf", { type: "application/pdf" });
+const uploaded: api.ChatFile = { id: "ab12cd34", name: "contrato.pdf", size: 122_880, tokens: 2000, pages: 4, inline: true, saved: false };
+
+test("arquivo sobe ao anexar, trava o envio enquanto é lido e vai com a mensagem", async () => {
+  let finish: (file: api.ChatFile) => void = () => undefined;
+  vi.mocked(api.uploadFile).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  renderWithProviders(<Conversa />, "/conversa");
+  await screen.findByText(/Geral/);
+  fireEvent.change(screen.getByLabelText("Escolher arquivos"), { target: { files: [contract()] } });
+  expect(await screen.findByText(/lendo…/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Enviar" })).toBeDisabled();
+  finish({ ...uploaded, inline: false });
+  expect(await screen.findByText("4 páginas · 120 KB · lido por partes")).toBeInTheDocument();
+  typeAndSend("qual a multa?");
+  await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(api.sendChat).mock.calls[0][0]).toMatchObject({ text: "qual a multa?", files: ["ab12cd34"] });
+  expect(screen.queryByRole("list", { name: "Arquivos anexados" })).toBeNull();
+});
+
+test("arquivo recusado avisa e sai; removido é apagado do servidor", async () => {
+  vi.mocked(api.deleteFile).mockResolvedValue({ deleted: true });
+  vi.mocked(api.uploadFile).mockRejectedValueOnce(new Error("Não consegui ler: o PDF tem senha."));
+  renderWithProviders(<Conversa />, "/conversa");
+  await screen.findByText(/Geral/);
+  const input = screen.getByLabelText("Escolher arquivos");
+  fireEvent.change(input, { target: { files: [contract()] } });
+  await waitFor(() => expect(screen.queryByRole("list", { name: "Arquivos anexados" })).toBeNull());
+  vi.mocked(api.uploadFile).mockResolvedValue(uploaded);
+  fireEvent.change(input, { target: { files: [contract()] } });
+  await screen.findByText("4 páginas · 120 KB");
+  fireEvent.click(screen.getByRole("button", { name: "Remover contrato.pdf" }));
+  expect(api.deleteFile).toHaveBeenCalledWith("ab12cd34");
+});
+
+test("arquivo do histórico baixa e vai para o vault", async () => {
+  vi.mocked(api.saveFile).mockResolvedValue({ path: "Pessoal/Arquivos/contrato.md" });
+  vi.mocked(api.getMessages).mockResolvedValue([
+    { id: 1, channel: "ui", role: "user", content: "(arquivo sem pergunta)", created_at: "2026-12-22T20:00:00+00:00", attachments: [{ type: "file", id: "ab12cd34", name: "contrato.pdf", size: 122_880, pages: 4 }] },
+  ]);
+  renderWithProviders(<Conversa />, "/conversa");
+  expect(await screen.findByRole("link", { name: "contrato.pdf" })).toHaveAttribute("href", "/api/files/ab12cd34");
+  expect(screen.queryByText("(arquivo sem pergunta)")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Salvar contrato.pdf no vault" }));
+  await waitFor(() => expect(api.saveFile).toHaveBeenCalledWith("ab12cd34"));
+  expect(await screen.findByText("Salvo")).toBeInTheDocument();
 });
 
 test("foto do histórico aparece; a que expirou vira um aviso", async () => {

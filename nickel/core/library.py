@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nickel.core.index import Hit, SearchIndex, keywords, passage, split_chunks
+from nickel.core.index import Chunk, Hit, SearchIndex, keywords, passage, split_chunks
 from nickel.core.tokens import estimate_tokens
 from nickel.core.workspaces import normalize, parse_frontmatter
 
@@ -33,6 +33,7 @@ RESCAN_SECONDS = 60.0  # uma busca refaz a varredura do vault se a última for m
 BACKGROUND_SCAN = 300.0
 RELEASE_AFTER = 600.0  # segundos sem uso até o modelo de embeddings sair da memória
 DOWNLOAD_RETRY = 3600.0
+MIN_FREE_RAM = 1.5 * 1024**3  # abaixo disto a indexação espera: o Gemma ocupa quase toda a RAM
 NOTE_MAX_BYTES = 5 * 1024 * 1024
 EMBED_BATCH = 16
 SNIPPET_CHARS = 500
@@ -202,7 +203,7 @@ class Library:
                 text = Path(self.vault.vault_path, ref).read_bytes().decode("utf-8-sig", errors="replace")
             except OSError:
                 continue
-            self.index.put("note", ref, Path(ref).stem, split_chunks(note_body(text)), mtime_ns=stamp[0], size=stamp[1])
+            self.index.put("note", ref, Path(ref).stem, split_chunks(note_body(text)) or [Chunk("", Path(ref).stem)], mtime_ns=stamp[0], size=stamp[1])
             changed += 1
         removed = [ref for ref in known if ref not in present]
         for ref in removed:
@@ -362,11 +363,11 @@ class Library:
         return self.semantic
 
     async def embed_pending(self, *, source: str | None = None, limit: int | None = None) -> int:
-        """Calcula os vetores que faltam, em lotes, cedendo a vez enquanto o agente responde."""
+        """Calcula os vetores que faltam. Sem `limit` (segundo plano), espera o agente terminar e haver RAM livre."""
         done = 0
         while self.semantic and (limit is None or done < limit):
-            if limit is None and self.busy():
-                await asyncio.sleep(1)
+            if limit is None and (self.busy() or free_ram() < MIN_FREE_RAM):
+                await asyncio.sleep(1 if self.busy() else 30)
                 continue
             batch = await asyncio.to_thread(self._next_batch, source)
             if not batch:
@@ -407,6 +408,12 @@ class Library:
 
     def close(self) -> None:
         self.index.close()
+
+
+def free_ram() -> int:
+    import psutil
+
+    return psutil.virtual_memory().available
 
 
 def note_body(text: str) -> str:

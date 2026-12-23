@@ -46,12 +46,22 @@ export interface ModelRuntime {
   idle_minutes: number;
 }
 
+/** Índice de busca das notas (ausente sem vault). */
+export interface NotesIndex {
+  /** `words`: sem o modelo de busca, só palavras. */
+  state: "words" | "downloading" | "indexing" | "ready";
+  notes: number;
+  chunks: number;
+  pending: number;
+  error: string;
+}
+
 export interface AppState {
   llm: { ok: boolean; model?: string; model_present?: boolean; detail?: string; runtime?: ModelRuntime; [key: string]: unknown };
   whatsapp: { ready: boolean; detail?: string; [key: string]: unknown };
   google: OAuthStatus;
   spotify: OAuthStatus;
-  obsidian: { available: boolean; notes_dir: string; vault: string };
+  obsidian: { available: boolean; notes_dir: string; vault: string; index?: NotesIndex | null };
   voice: VoiceState;
   connectors: ConnectorItem[];
   pipelines: ConnectorItem[];
@@ -64,6 +74,7 @@ export interface AppState {
 export type MessageAttachment =
   | { type: "tools"; items: { name: string; ok: boolean; [key: string]: unknown }[] }
   | { type: "image"; url?: string; mime?: string | null; [key: string]: unknown }
+  | { type: "file"; id?: string; name?: string; size?: number; pages?: number | null; [key: string]: unknown }
   | { type: "audio"; [key: string]: unknown };
 
 export interface StoredMessage {
@@ -98,6 +109,20 @@ export interface ChatRequest {
   speak?: boolean;
   /** Data URLs (até 4). */
   images?: string[];
+  /** Ids de `uploadFile` (até 3). */
+  files?: string[];
+}
+
+export interface ChatFile {
+  id: string;
+  name: string;
+  size: number;
+  tokens: number;
+  /** Só em PDF. */
+  pages: number | null;
+  /** `false`: longo demais para ir inteiro; o NICKEL lê por partes. */
+  inline: boolean;
+  saved: boolean;
 }
 
 export interface ChatResponse {
@@ -151,6 +176,9 @@ export interface MemoryEntry {
   key: string;
   value: string;
   created_at: string;
+  /** Acompanha toda mensagem, mesmo com muitas memórias. */
+  pinned?: boolean;
+  last_used_at?: string | null;
 }
 
 export interface SystemMemorySample {
@@ -222,12 +250,27 @@ export const getWorkspaces = () => request<WorkspacesResponse>("/api/workspaces"
 export const activateWorkspace = (id: string) =>
   request<{ active: string; name: string }>(`/api/workspaces/${enc(id)}/activate`, "POST");
 
-export const sendChat = ({ text, think, speak, images }: ChatRequest) => {
+export const sendChat = ({ text, think, speak, images, files }: ChatRequest) => {
   const body: Record<string, unknown> = { text, think: think ?? null };
   if (speak !== undefined) body.speak = speak;
   if (images?.length) body.images = images;
+  if (files?.length) body.files = files;
   return request<ChatResponse>("/api/chat", "POST", body);
 };
+
+/** O corpo é o próprio arquivo; o nome vai no cabeçalho, que só aceita ASCII. */
+export async function uploadFile(file: File): Promise<ChatFile> {
+  const response = await fetch("/api/files", {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream", "x-file-name": enc(file.name) },
+    body: file,
+  });
+  if (!response.ok) throw await failure(response);
+  return (await response.json()) as ChatFile;
+}
+export const fileUrl = (id: string) => `/api/files/${enc(id)}`;
+export const deleteFile = (id: string) => request<{ deleted: boolean }>(fileUrl(id), "DELETE");
+export const saveFile = (id: string) => request<{ path: string }>(`${fileUrl(id)}/save`, "POST");
 
 export const getPreferences = () => request<Preferences>("/api/preferences");
 export const setPreferences = (prefs: Preferences) => request<Preferences>("/api/preferences", "POST", prefs);
@@ -254,6 +297,8 @@ export const runReportUrl = (id: string) => `/api/runs/${enc(id)}/report.md`;
 
 export const getMemory = () => request<MemoryEntry[]>("/api/memory");
 export const forgetMemory = (key: string) => request<{ deleted: boolean }>(`/api/memory/${enc(key)}`, "DELETE");
+export const pinMemory = (key: string, pinned: boolean) =>
+  request<{ key: string; pinned: boolean }>("/api/memory/pin", "POST", { key, pinned });
 export const getSystemMemory = () => request<SystemMemory>("/api/system/memory");
 
 export const getEventsCatalog = () => request<Required<Catalog>>("/api/events/catalog");
