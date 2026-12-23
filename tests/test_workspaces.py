@@ -289,8 +289,8 @@ def test_notes_go_to_workspace_folder(services, llm, vault, wsdir):
     run(agent.handle(Turn(channel="whatsapp", text="/rpg anota: cena do porão")))
     assert (vault / "06 Pensamentos" / "RPG" / "Porão da casa Corbitt.md").exists()
 
-    found = services.obsidian.search("porão", notes_dir="06 Pensamentos/RPG")
-    assert [item["title"] for item in found] == ["Porão da casa Corbitt"]
+    found = run(services.library.search_notes("porão", folder="06 Pensamentos/RPG"))
+    assert {hit.title for hit in found} == {"Porão da casa Corbitt"}
 
 
 def test_notes_dir_cannot_escape_vault(vault):

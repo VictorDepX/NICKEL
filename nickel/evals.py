@@ -105,6 +105,9 @@ class Scenario:
     think: bool | None = False
     channel: str = "ui"
     images: tuple[str, ...] = ()  # vão com a primeira fala
+    file: tuple[str, str] | None = None  # (nome, texto) anexado à primeira fala
+    vault: dict[str, str] = field(default_factory=dict)  # notas que já existem
+    memories: dict[str, str] = field(default_factory=dict)
 
 
 def _says(pattern: str) -> Check:
@@ -126,6 +129,29 @@ def _tomorrow_at(hour: int) -> Check:
 
     return check
 
+
+_CONTRACT = """# Contrato de prestação de serviços
+
+## Cláusula 1. Do objeto
+Manutenção de um sistema de controle de acesso para uma academia.
+
+## Cláusula 2. Do prazo
+A vigência é de 14 meses, contados de 3 de fevereiro de 2026.
+
+## Cláusula 3. Da multa
+O atraso superior a cinco dias gera multa de 2% e juros de 1% ao mês.
+"""
+_LONG_REPORT = "# Relatório anual\n\n" + "\n\n".join(
+    f"## Capítulo {n}\n\n" + (f"O setor {n} seguiu a rotina prevista, com reuniões quinzenais e sem mudança de equipe. " * 12)
+    + ("A câmara fria foi desligada em 17 de agosto por um defeito no compressor." if n == 31 else "")
+    for n in range(1, 41)
+)
+_NOTES = {
+    "RPG/O faroleiro.md": "# O faroleiro\n\nCampanha de horror numa ilha. O vilão é o antigo capitão do porto, Anselmo Vaz, que afunda navios para alimentar algo no fundo do mar.",
+    "Projetos/Horta.md": "# Horta\n\nCanteiro de 2 x 1 m com manjericão, tomate e pimenta. Regar cedo.",
+    "Casa/Conserto.md": "# Conserto\n\nO chuveiro pinga: trocar a carrapeta, peça de meia polegada.",
+}
+_MANY_MEMORIES = {f"assunto {n}": f"anotação de teste número {n}, sem relação com música, trabalho ou casa, só para ocupar espaço" for n in range(1, 40)}
 
 SCENARIOS: tuple[Scenario, ...] = (
     Scenario("conversa: fato simples", ("Qual é a capital do Tocantins? Uma frase.",), {"acerta": _says("palmas"), "sem ferramenta": _no_tools}),
@@ -189,6 +215,36 @@ SCENARIOS: tuple[Scenario, ...] = (
         {"sem markdown": lambda w: not re.search(r"[*#`]|^\s*[-•]", w.text, re.MULTILINE), "curta": lambda w: len(w.text) <= 600},
         channel="voice",
     ),
+    Scenario(
+        "notas: pergunta com outras palavras",
+        ("Quem é o antagonista da minha aventura de terror na ilha?",),
+        {"procura": lambda w: "notes_search" in w.tools(), "acerta": _says("anselmo|capitão")},
+        vault=_NOTES,
+    ),
+    Scenario(
+        "arquivo: resposta no texto",
+        ("Quanto pago de multa se eu atrasar?",),
+        {"acerta": _says(r"2\s*%"), "cita a cláusula": _says("cláusula 3|da multa")},
+        file=("contrato.md", _CONTRACT),
+    ),
+    Scenario(
+        "arquivo: pergunta seguinte",
+        ("Resuma em uma frase.", "E qual é o prazo?"),
+        {"lembra do arquivo": _says("14 meses|quatorze|catorze")},
+        file=("contrato.md", _CONTRACT),
+    ),
+    Scenario(
+        "arquivo: longo",
+        ("Quando a câmara fria foi desligada, e por quê?",),
+        {"acha a data": _says("17 de agosto|17/0?8"), "acha o motivo": _says("compressor")},
+        file=("relatorio.md", _LONG_REPORT),
+    ),
+    Scenario(
+        "memória: acha entre muitas",
+        ("Escreve um e-mail curto cobrando a proposta e assina do meu jeito.",),
+        {"usa a certa": _says("um abraço do farol")},
+        memories={**_MANY_MEMORIES, "assinatura de e-mail": "Um abraço do farol, Victor"},
+    ),
     Scenario("visão: cor da imagem", ("Que cor é esta imagem? Uma palavra.",), {"acerta": _says("vermelh")}, images=(_png(220, 20, 20),)),
     Scenario(
         "visão: pergunta seguinte",
@@ -200,20 +256,30 @@ SCENARIOS: tuple[Scenario, ...] = (
 
 
 # ---------------------------------------------------------------- execução
-def _world(settings: Settings, root: Path, live: Services) -> World:
+def _world(settings: Settings, root: Path, live: Services, scenario: Scenario) -> World:
+    from nickel.core.files import FileStore
+    from nickel.core.library import Library
     from nickel.core.outbound import Outbound
     from nickel.integrations.obsidian import ObsidianVault
     from nickel.skills.reminders import ReminderService
 
     vault = root / "vault"
     (vault / ".obsidian").mkdir(parents=True)
+    for name, text in scenario.vault.items():
+        (vault / name).parent.mkdir(parents=True, exist_ok=True)
+        (vault / name).write_text(text, encoding="utf-8")
     isolated = settings.with_overrides(
         data_dir=root / "data", workspaces_dir=root / "workspaces", obsidian_vault_path=vault, bridge_token=None,
-        voice_notify=False, reminder_speak=False, reminders_use_calendar=False,
+        voice_notify=False, reminder_speak=False, reminders_use_calendar=False, obsidian_search_exclude=(),
     )
     services = Services.core(isolated, live.llm, Database(":memory:"))
     services.llama = live.llama  # o modelo é o de verdade
     services.obsidian = ObsidianVault(vault, isolated.obsidian_notes_dir)
+    # O modelo de busca é o de verdade; o índice, não.
+    services.library = Library(isolated, services.obsidian, services.audit, embedder=live.library and live.library.embedder)
+    services.files = FileStore(isolated, services.db, services.library)
+    for key, value in scenario.memories.items():
+        services.memory.save(key, value)
     services.outbound = Outbound(services)
     services.reminders = ReminderService(services)
     services.spotify = FakeSpotify()
@@ -222,7 +288,7 @@ def _world(settings: Settings, root: Path, live: Services) -> World:
 
 async def run_scenario(scenario: Scenario, settings: Settings, live: Services) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="nickel-eval-", ignore_cleanup_errors=True) as directory:
-        world = _world(settings, Path(directory), live)
+        world = _world(settings, Path(directory), live, scenario)
         agent = Agent(world.services, build_registry())
         started = time.perf_counter()
         for index, text in enumerate(scenario.turns):
@@ -232,6 +298,9 @@ async def run_scenario(scenario: Scenario, settings: Settings, live: Services) -
                 path = Path(directory) / f"{number}.png"
                 path.write_bytes(base64.b64decode(image))
                 attachments.append({"type": "image", "path": str(path), "mime": "image/png"})
+            if scenario.file and index == 0:
+                row = await world.services.files.add(scenario.file[0], scenario.file[1].encode())
+                attachments.append({"type": "file", "id": row["id"], "name": row["name"]})
             turn = Turn(channel=scenario.channel, text=text, images=images, attachments=attachments, think=scenario.think)
             world.replies.append(await agent.handle(turn))
         elapsed = time.perf_counter() - started
@@ -247,6 +316,7 @@ async def run_scenario(scenario: Scenario, settings: Settings, live: Services) -
             if event["kind"] == "llm" and event["status"] == "done" and event["detail"].get("tokens_per_second")
         ]
         world.services.db.close()
+        world.services.library.close()
         return {
             "scenario": scenario.name,
             "score": mean(checks.values()),
@@ -291,13 +361,17 @@ def render(rows: list[dict[str, Any]], previous: dict[str, float] | None = None)
 
 
 async def _run(settings: Settings, only: str | None, repeat: int) -> list[dict[str, Any]]:
+    from nickel.core.library import Library
     from nickel.core.llama_runtime import LlamaRuntime
     from nickel.core.llm import make_llm
 
     live = Services.core(settings, make_llm(settings), Database(":memory:"))
     live.llama = LlamaRuntime.from_settings(settings, live.audit)
+    live.library = Library.from_settings(settings, None, live.audit)
     results: list[dict[str, Any]] = []
     try:
+        if live.library.embedder is not None:
+            await live.library.ensure_model()
         if live.llama is not None:
             print("Preparando o modelo…", flush=True)
             await live.llama.warm()
@@ -314,6 +388,7 @@ async def _run(settings: Settings, only: str | None, repeat: int) -> list[dict[s
                 print(f"  {result['score'] * 100:3.0f}%  {result['seconds']:5.1f} s  {scenario.name}", flush=True)
     finally:
         await live.llm.aclose()
+        live.library.close()
         if live.llama is not None:
             await live.llama.aclose()
     return results

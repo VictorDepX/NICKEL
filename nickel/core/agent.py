@@ -6,7 +6,6 @@ import asyncio
 import base64
 import json
 import logging
-import math
 import re
 import time
 import unicodedata
@@ -15,12 +14,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nickel.core.files import fence
+from nickel.core.library import paginate
 from nickel.core.llama_runtime import LlamaError
 from nickel.core.llm import LLMError
-from nickel.core.persona import build_system_prompt, now_stamp
+from nickel.core.persona import build_system_prompt, memory_block, now_stamp
 from nickel.core.reasoning import ReasoningTracker
 from nickel.core.skills import ToolContext, ToolRegistry, ToolResult, validate_arguments
 from nickel.core.stores import PendingAction, StoredMessage
+from nickel.core.tokens import estimate_tokens
 from nickel.core.trace import current_run_id, new_run_id, run_scope
 from nickel.core.workspaces import Resolution, Workspace
 
@@ -30,6 +32,8 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 NO_IMAGE_TEXT = "(imagem sem legenda)"
+NO_FILE_TEXT = "(arquivo sem pergunta)"
+_FILE_DEFAULT = "Diga em poucas linhas o que é este arquivo e os pontos principais."
 NO_VISION = (
     "Recebi a imagem, mas o modelo local está sem visão. Ligue com LLM_VISION=true no .env "
     "(e o arquivo mmproj em D:\\models) e reinicie o NICKEL."
@@ -186,6 +190,35 @@ def stable_window(recent: list[Any], total: int, limit: int) -> list[Any]:
     start = -(-(total - limit) // step) * step  # arredonda para cima
     first = total - len(recent)
     return recent[max(0, start - first):]
+
+
+def trim_history(past: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Tira as mensagens mais antigas até o histórico caber em `limit` tokens. Começa sempre numa fala do usuário,
+    para nunca separar uma chamada de ferramenta do resultado dela."""
+    sizes = [estimate_tokens(m.get("content") or "") + (60 if m.get("tool_calls") else 0) for m in past]
+    total = sum(sizes)
+    start = 0
+    while start < len(past) and total > limit:
+        total -= sizes[start]
+        start += 1
+        while start < len(past) and past[start].get("role") != "user":
+            total -= sizes[start]
+            start += 1
+    return past[start:]
+
+
+def shorten_results(messages: list[dict[str, Any]], limit: int) -> None:
+    """Encurta os resultados de ferramenta mais antigos deste turno quando o contexto enche (leituras em sequência)."""
+    total = sum(estimate_tokens(m.get("content") or "") for m in messages)
+    results = [m for m in messages if m.get("role") == "tool"]
+    for message in results[:-1]:
+        if total <= limit:
+            return
+        content = message.get("content") or ""
+        if len(content) <= 400:
+            continue
+        message["content"] = content[:300] + "…(encurtado para caber; chame a ferramenta de novo se precisar)"
+        total += estimate_tokens(message["content"]) - estimate_tokens(content)
 
 
 def history_transcript(past: list[dict[str, Any]], current_text: str) -> str:
@@ -432,7 +465,60 @@ class Agent:
             ],
         )
 
-    def _history_messages(self, history: list[StoredMessage]) -> list[dict[str, Any]]:
+    async def _memories_for(self, items: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+        if not items or self.services.library is None:
+            return items
+        chosen = await self.services.library.relevant_memories(items, text)
+        if len(chosen) < len(items):
+            self.services.memory.touch([item["key"] for item in chosen])
+        return chosen
+
+    async def _current_files(self, turn: Turn) -> tuple[str, int]:
+        """(texto dos arquivos desta mensagem, tokens que sobram para os do histórico)."""
+        files = self.services.files
+        if files is None:
+            return "", 0
+        budget = files.inline_limit()
+        blocks: list[str] = []
+        question = turn.llm_text or turn.text
+        for item in turn.attachments:
+            if item.get("type") != "file":
+                continue
+            block, tokens = files.block(item["id"], item["name"], budget)
+            row = files.get(item["id"])
+            if row and row["tokens"] > budget and question != NO_FILE_TEXT:
+                block = f"{block}\n{await files.passages(item['id'], question)}".rstrip()
+            elif row and row["tokens"] > budget:
+                opening = paginate(files.text(item["id"]) or "", 1).text
+                block = f"{block}\nComeço do arquivo:\n{fence(opening)}"
+            budget = max(0, budget - tokens)
+            blocks.append(block)
+        return "\n\n".join(blocks), budget
+
+    def _file_blocks(self, history: list[StoredMessage], budget: int) -> dict[tuple[int, str], str]:
+        """Conteúdo dos arquivos do histórico, do mais recente para o mais antigo, enquanto couber."""
+        files = self.services.files
+        blocks: dict[tuple[int, str], str] = {}
+        if files is None:
+            return blocks
+        for message in reversed(history):
+            for item in message.attachments:
+                if item.get("type") == "file" and item.get("id"):
+                    block, tokens = files.block(item["id"], str(item.get("name") or ""), budget)
+                    budget = max(0, budget - tokens)
+                    blocks[(message.id, item["id"])] = block
+        return blocks
+
+    def _context_limit(self, tools: list[dict[str, Any]], options: dict[str, Any]) -> int:
+        """Tokens que as mensagens podem ocupar no modelo local, já descontadas a resposta e as ferramentas."""
+        settings = self.services.settings
+        answer = options.get("max_tokens") or settings.llm_max_tokens
+        schemas = estimate_tokens(json.dumps(tools, ensure_ascii=False)) if tools else 0
+        return max(2000, settings.llm_num_ctx - answer - schemas - 200)
+
+    def _history_messages(
+        self, history: list[StoredMessage], files: dict[tuple[int, str], str] | None = None
+    ) -> list[dict[str, Any]]:
         """Histórico para o LLM; ações passadas voltam como tool calls reais, nunca como texto."""
         messages: list[dict[str, Any]] = []
         for item in history:
@@ -443,6 +529,9 @@ class Agent:
             for attachment in item.attachments:
                 if attachment.get("type") == "image":
                     content = f"[imagem enviada] {content}".strip()
+                elif attachment.get("type") == "file":
+                    block = (files or {}).get((item.id, attachment.get("id")), f"[arquivo anexado: {attachment.get('name')}]")
+                    content = f"{block}\n\n{_FILE_DEFAULT if content == NO_FILE_TEXT else content}"
                 elif attachment.get("type") == "tools":
                     actions.extend(attachment.get("items") or [])
             if item.role == "assistant":
@@ -495,14 +584,18 @@ class Agent:
         self, turn: Turn, history: list[StoredMessage], workspace: Workspace, stats: _TurnStats
     ) -> AgentReply:
         settings = self.services.settings
-        system = build_system_prompt(
-            channel=turn.channel,
-            timezone=settings.timezone,
-            memory=self.services.memory.all(),
-            workspace=workspace,
-        )
+        system = build_system_prompt(channel=turn.channel, timezone=settings.timezone, workspace=workspace)
         user_text = turn.llm_text or turn.text
-        current: dict[str, Any] = {"role": "user", "content": f"{now_stamp(settings.timezone)}\n{user_text}"}
+        memories = self.services.memory.all()
+        chosen = await self._memories_for(memories, user_text)
+        attached, budget = await self._current_files(turn)
+        content = f"{now_stamp(settings.timezone)}\n{memory_block(chosen)}"
+        if attached:
+            asked = _FILE_DEFAULT if user_text == NO_FILE_TEXT else user_text
+            content += f"{attached}\n\n{asked}"
+        else:
+            content += user_text
+        current: dict[str, Any] = {"role": "user", "content": content}
         if turn.images:
             current["images"] = turn.images
         llm = self.services.llm_for(workspace)
@@ -518,7 +611,7 @@ class Agent:
         vision = True if cloud or self.services.llama is None else self.services.llama.vision
         if turn.images and vision is False:
             return AgentReply(text=NO_VISION)
-        past = self._history_messages(history)
+        past = self._history_messages(history, self._file_blocks(history, budget))
         if not turn.images and vision and (recent := self._recent_image(history)):
             index, image = recent
             position = len(self._history_messages(history[:index]))  # ações repostas ocupam mais de uma mensagem
@@ -526,6 +619,10 @@ class Agent:
         options = workspace.llm_options()
         if turn.think is not None:
             options["think"] = turn.think
+        tools = self.registry.schemas(self.services, workspace, cloud=cloud)
+        limit = 0 if cloud else self._context_limit(tools, options)
+        if limit:
+            past = trim_history(past, limit - estimate_tokens(system) - estimate_tokens(content))
         # O mesmo valor que os clientes mandam ao servidor (`options.get("think", settings.llm_think)`).
         think = options.get("think", settings.llm_think)
         if think and past:
@@ -537,9 +634,7 @@ class Agent:
                 current["images"] = images
             past = []
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}, *past, current]
-        tools = self.registry.schemas(self.services, workspace)
         tool_names = [t.get("function", {}).get("name", "") for t in tools or []]
-        chars = sum(len(m.get("content") or "") for m in messages)
         self.services.audit.record(
             "prompt",
             workspace.id,
@@ -549,7 +644,10 @@ class Agent:
                 "history": len(past),
                 "tools": len(tool_names),
                 "system_chars": len(system),
-                "est_tokens": math.ceil(chars / 4),
+                "est_tokens": sum(estimate_tokens(m.get("content") or "") for m in messages),
+                "memories": [item["key"] for item in chosen],
+                "memories_total": len(memories),
+                "files": [item["name"] for item in turn.attachments if item.get("type") == "file"],
             },
         )
         ctx = self._context(turn.channel, turn.text, turn.last_audio_path, workspace)
@@ -578,6 +676,8 @@ class Agent:
             if waking:  # depois de llm/start, para a fase ficar em "Ligando o modelo" até o primeiro token
                 self.services.audit.record("model", model, "waking", {})
                 waking = False
+            if limit:
+                shorten_results(messages, limit)
             tracker = ReasoningTracker(self.services.audit, step=step, tool_names=tool_names) if stream else None
             call_extra = {**extra, "on_delta": tracker.feed} if tracker is not None else extra
             started = time.monotonic()
@@ -640,7 +740,7 @@ class Agent:
             )
             for call in reply.tool_calls:
                 tool = self.registry.get(call.name)
-                if tool is None or not workspace.allows(call.name):
+                if tool is None or not self.registry.allowed(tool, self.services, workspace, cloud=cloud):
                     result = ToolResult.fail(f"Tool desconhecida: {call.name}. Use só as tools listadas.")
                 else:
                     arguments, errors = validate_arguments(tool.parameters, call.arguments)

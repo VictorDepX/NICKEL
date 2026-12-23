@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from nickel.core.agent import Agent, Turn
+from nickel.core.tokens import estimate_tokens
 from nickel.core.llm import LLMError, LLMReply
 from nickel.core.skills import ToolContext, ToolRegistry, ToolResult
 from nickel.core.stores import StateStore
@@ -90,8 +91,8 @@ def test_turn_emits_ordered_events_with_single_run_id(services, llm, registry):
     prompt = events[2]["detail"]
     assert prompt["messages"] == 2 and prompt["history"] == 0 and prompt["tools"] >= 1
     assert prompt["system_chars"] > 0
-    chars = sum(len(m["content"]) for m in llm.calls[0]["messages"])
-    assert prompt["est_tokens"] == -(-chars // 4)
+    assert prompt["est_tokens"] == sum(estimate_tokens(m["content"]) for m in llm.calls[0]["messages"])
+    assert prompt["memories"] == [] and prompt["files"] == []
     llm_start = events[3]
     assert llm_start["name"] == services.settings.llm_model
     assert llm_start["detail"] == {

@@ -1,0 +1,214 @@
+{
+ "memories": {
+  "cor favorita": "verde",
+  "playlist de foco": "Deep Focus instrumental",
+  "playlist de treino": "Rap BR 2025",
+  "banda preferida": "Boogarins",
+  "time": "torce para o Palmeiras",
+  "café": "toma sem açúcar",
+  "comida": "não gosta de coentro",
+  "restaurante favorito": "Tempero da Ilha, no centro",
+  "lanche da tarde": "cuscuz com ovo",
+  "aniversário da mãe": "14 de maio",
+  "aniversário do pai": "3 de setembro",
+  "nome do cachorro": "Bidu",
+  "horário de acordar": "6h30 nos dias de semana",
+  "horário de dormir": "tenta deitar às 23h",
+  "dia de folga": "domingo",
+  "academia": "treina segunda, quarta e sexta à noite",
+  "moto": "Pop 110i preta",
+  "revisão da moto": "a cada 3 mil km na oficina do Zé",
+  "combustível": "abastece só no posto Ipiranga da avenida",
+  "faculdade": "Sistemas de Informação, aulas à noite",
+  "orientador": "professor Marcelo",
+  "linguagem de programação": "prefere TypeScript",
+  "editor de código": "VS Code com tema escuro",
+  "banco de dados padrão": "PostgreSQL",
+  "assinatura de e-mail": "Abraço, Victor",
+  "tom de e-mail para cliente": "formal e curto",
+  "e-mail do contador": "contador@exemplo.com",
+  "reunião da equipe": "toda terça às 10h",
+  "fuso dos clientes": "clientes dos EUA ficam em Eastern Time",
+  "preço da hora": "cobra 80 reais por hora",
+  "forma de pagamento": "prefere Pix",
+  "operadora de celular": "Vivo",
+  "internet de casa": "600 mega da Brisanet",
+  "senha do wi-fi dos convidados": "está na nota Casa",
+  "temperatura do ar": "24 graus",
+  "luz do quarto": "amarela e fraca",
+  "filmes": "prefere legendado a dublado",
+  "gênero de filme": "ficção científica",
+  "série atual": "está vendo Ruptura",
+  "livro atual": "lendo Quem é Você, Alaska?",
+  "leitura": "prefere audiolivro no caminho",
+  "jogo preferido": "Persona 4",
+  "console": "joga no PC com controle de Xbox",
+  "RPG": "mestra Chamado de Cthulhu aos sábados",
+  "personagem de D&D": "Reinhardt, paladino",
+  "mercado": "faz compras no sábado de manhã",
+  "lista de compras padrão": "arroz, feijão, café e ovos",
+  "cidade": "mora em Porto Nacional",
+  "dentista": "consulta a cada seis meses com a Dra. Paula",
+  "formato de data": "dia/mês/ano"
+ },
+ "related": [
+  [
+   "põe uma música pra eu me concentrar",
+   "playlist de foco"
+  ],
+  [
+   "quero algo animado para malhar",
+   "playlist de treino"
+  ],
+  [
+   "qual é a minha cor preferida?",
+   "cor favorita"
+  ],
+  [
+   "que dia eu tenho que comprar presente pra minha mãe?",
+   "aniversário da mãe"
+  ],
+  [
+   "escreve um e-mail para um cliente cobrando a proposta",
+   "tom de e-mail para cliente"
+  ],
+  [
+   "me sugere um filme pra hoje à noite",
+   "gênero de filme"
+  ],
+  [
+   "quando devo levar a moto na oficina?",
+   "revisão da moto"
+  ],
+  [
+   "pede uma pizza sem o que eu não como",
+   "comida"
+  ],
+  [
+   "em que dias eu treino mesmo?",
+   "academia"
+  ],
+  [
+   "cria uma tabela para guardar os pedidos no banco",
+   "banco de dados padrão"
+  ],
+  [
+   "me acorda amanhã no horário de sempre",
+   "horário de acordar"
+  ],
+  [
+   "quanto cobro por um trabalho de 10 horas?",
+   "preço da hora"
+  ],
+  [
+   "que horas são para o cliente americano agora?",
+   "fuso dos clientes"
+  ],
+  [
+   "o que falta comprar no supermercado?",
+   "lista de compras padrão"
+  ],
+  [
+   "qual o nome do meu personagem no D&D?",
+   "personagem de D&D"
+  ],
+  [
+   "escreve essa função pra mim na linguagem que eu gosto",
+   "linguagem de programação"
+  ],
+  [
+   "onde a gente pode jantar hoje?",
+   "restaurante favorito"
+  ],
+  [
+   "marca um lembrete antes da reunião com o time",
+   "reunião da equipe"
+  ],
+  [
+   "o contador precisa receber essas notas, manda pra ele",
+   "e-mail do contador"
+  ],
+  [
+   "qual livro eu tô lendo?",
+   "livro atual"
+  ]
+ ],
+ "unrelated": [
+  "quanto é 19 vezes 21?",
+  "qual a capital da Mongólia?",
+  "explica o que é um buraco negro",
+  "traduz 'boa noite' para o alemão",
+  "por que o céu é azul?",
+  "me lembra de tirar o bolo do forno em 40 minutos",
+  "resume a história da Revolução Francesa",
+  "quantos planetas tem o sistema solar?",
+  "o que é um número primo?",
+  "converte 30 milhas em quilômetros",
+  "quem escreveu Dom Casmurro?",
+  "como tirar mancha de vinho da camisa?",
+  "oi, tudo bem?",
+  "obrigado!",
+  "o que significa a sigla ONU?",
+  "conta uma piada",
+  "cancela esse lembrete",
+  "qual a raiz quadrada de 144?",
+  "sim",
+  "como funciona uma vacina?"
+ ],
+ "holdout": {
+  "related": [
+   [
+    "bota aquela lista de músicas de estudo",
+    "playlist de foco"
+   ],
+   [
+    "quando é o niver do meu pai?",
+    "aniversário do pai"
+   ],
+   [
+    "como chama meu cachorro?",
+    "nome do cachorro"
+   ],
+   [
+    "quero ouvir a banda que eu mais gosto",
+    "banda preferida"
+   ],
+   [
+    "responde esse e-mail e assina por mim",
+    "assinatura de e-mail"
+   ],
+   [
+    "em que jogo estou viciado?",
+    "jogo preferido"
+   ],
+   [
+    "deixa o ar do jeito que eu gosto",
+    "temperatura do ar"
+   ],
+   [
+    "como o cliente prefere... digo, como eu prefiro receber?",
+    "forma de pagamento"
+   ],
+   [
+    "quando é minha próxima consulta de dente?",
+    "dentista"
+   ],
+   [
+    "vamos marcar algo no meu dia livre",
+    "dia de folga"
+   ]
+  ],
+  "unrelated": [
+   "qual o maior rio do mundo?",
+   "escreve um poema sobre o mar",
+   "quantos segundos tem uma hora?",
+   "o que é inflação?",
+   "me ajuda a entender regra de três",
+   "boa noite",
+   "quem foi Santos Dumont?",
+   "quais são os sintomas de gripe?",
+   "define a palavra efêmero",
+   "por que as folhas caem no outono?"
+  ]
+ }
+}

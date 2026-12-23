@@ -19,11 +19,12 @@ class ToolResult:
     ok: bool
     summary: str
     data: dict[str, Any] = field(default_factory=dict)
+    max_chars: int = _MAX_RESULT_CHARS  # teto do que volta ao modelo
 
     def to_llm(self) -> str:
         text = json.dumps({"ok": self.ok, "summary": self.summary, "data": self.data}, ensure_ascii=False, default=str)
-        if len(text) > _MAX_RESULT_CHARS:
-            text = text[:_MAX_RESULT_CHARS] + "…(truncado)"
+        if len(text) > self.max_chars:
+            text = text[: self.max_chars] + "…(truncado)"
         return text
 
     @classmethod
@@ -65,6 +66,8 @@ class Tool:
     confirm: bool = False
     describe: Callable[[dict[str, Any]], str] | None = None
     available: Callable[["Services"], bool] | None = None
+    attachment: bool = False  # lê só o que o usuário anexou: vale em qualquer workspace
+    private: bool = False  # lê o vault: não vai para modelo de nuvem sem NOTES_IN_CLOUD
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -105,6 +108,8 @@ class ToolRegistry:
         confirm: bool = False,
         describe: Callable[[dict[str, Any]], str] | None = None,
         available: Callable[["Services"], bool] | None = None,
+        attachment: bool = False,
+        private: bool = False,
     ) -> Callable[[Handler], Handler]:
         """Decorator: `@registry.add("nome", "descrição", {...})`."""
 
@@ -118,6 +123,8 @@ class ToolRegistry:
                     confirm=confirm,
                     describe=describe,
                     available=available,
+                    attachment=attachment,
+                    private=private,
                 )
             )
             return handler
@@ -133,11 +140,16 @@ class ToolRegistry:
     def available(self, services: "Services") -> list[Tool]:
         return [tool for tool in self._tools.values() if tool.is_available(services)]
 
-    def schemas(self, services: "Services", workspace: "Workspace | None" = None) -> list[dict[str, Any]]:
-        tools = self.available(services)
-        if workspace is not None:
-            tools = [tool for tool in tools if workspace.allows(tool.name)]
-        return [tool.schema() for tool in tools]
+    def allowed(self, tool: Tool, services: "Services", workspace: "Workspace | None", *, cloud: bool = False) -> bool:
+        """O modelo deste turno pode usar a tool?"""
+        if cloud and tool.private and not services.settings.notes_in_cloud:
+            return False
+        return workspace is None or tool.attachment or workspace.allows(tool.name)
+
+    def schemas(
+        self, services: "Services", workspace: "Workspace | None" = None, *, cloud: bool = False
+    ) -> list[dict[str, Any]]:
+        return [tool.schema() for tool in self.available(services) if self.allowed(tool, services, workspace, cloud=cloud)]
 
 
 _TYPES: dict[str, tuple[type, ...]] = {

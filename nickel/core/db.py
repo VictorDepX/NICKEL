@@ -52,6 +52,16 @@ CREATE TABLE IF NOT EXISTS memory (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS files (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    tokens INTEGER NOT NULL,
+    pages INTEGER,
+    saved_path TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
@@ -120,6 +130,11 @@ class Database:
             self._conn.execute("ALTER TABLE audit ADD COLUMN run_id TEXT")
         if "duration_ms" not in cols:
             self._conn.execute("ALTER TABLE audit ADD COLUMN duration_ms INTEGER")
+        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(memory)").fetchall()}
+        if "pinned" not in cols:
+            self._conn.execute("ALTER TABLE memory ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        if "last_used_at" not in cols:
+            self._conn.execute("ALTER TABLE memory ADD COLUMN last_used_at TEXT")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_run ON audit(run_id)")
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> int:

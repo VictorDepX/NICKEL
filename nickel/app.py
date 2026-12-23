@@ -10,7 +10,7 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path, PureWindowsPath
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
@@ -20,10 +20,11 @@ from nickel.channels.hotkey import GlobalHotkey
 from nickel.channels.voice import VoiceController
 from nickel.channels.whatsapp import WhatsAppChannel, prune_media
 from nickel.config import Settings, load_settings
-from nickel.core.agent import NO_IMAGE_TEXT, Agent, Turn
+from nickel.core.agent import NO_FILE_TEXT, NO_IMAGE_TEXT, Agent, Turn
 from nickel.core.connectors import build_connectors
 from nickel.core.db import utcnow
 from nickel.core.events import CATALOG, PHASE_LABELS, PHASES
+from nickel.core.files import MAX_BYTES as MAX_FILE_BYTES, MAX_FILES, MIMES as FILE_MIMES, FileError
 from nickel.core.images import MIMES, ImageError, media_file, save_images
 from nickel.core.llama_runtime import LlamaError
 from nickel.core.report import render_run_report
@@ -95,6 +96,8 @@ def create_app(
     memory_sampler = MemorySampler()
     hotkey = GlobalHotkey(settings.voice_hotkey, lambda: spawn(voice.toggle()))
     pending_tasks: set[asyncio.Task] = set()
+    if services.library is not None:
+        services.library.busy = lambda: agent.busy
 
     def spawn(coro) -> None:
         task = asyncio.create_task(coro)
@@ -141,6 +144,7 @@ def create_app(
                 "available": bool(vault and vault.available),
                 "notes_dir": settings.obsidian_notes_dir,
                 "vault": str(settings.obsidian_vault_path or ""),
+                "index": services.library.status() if services.library is not None and vault and vault.available else None,
             },
             "voice": {
                 **voice.status(),
@@ -149,6 +153,17 @@ def create_app(
                 "hotkey_error": hotkey.error or None,
             },
         }
+
+    async def prune_daily(stop: asyncio.Event) -> None:
+        """Anexos e fotos vencem em 30 dias mesmo que o servidor nunca reinicie."""
+        while not stop.is_set():
+            try:
+                if services.files is not None:
+                    await asyncio.to_thread(services.files.prune)
+                await asyncio.to_thread(prune_media, settings.media_dir)
+            except Exception:
+                log.exception("falha ao apagar anexos antigos")
+            await asyncio.sleep(86400)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -159,6 +174,9 @@ def create_app(
             removed = prune_media(settings.media_dir)
             if removed:
                 log.info("%s mídia(s) antiga(s) removida(s)", removed)
+            workers.append(asyncio.create_task(prune_daily(stop)))
+        if background and services.library is not None:
+            workers.append(asyncio.create_task(services.library.run(stop)))
         if background and services.reminders is not None:
             workers.append(asyncio.create_task(services.reminders.run(stop)))
         if background:
@@ -209,6 +227,8 @@ def create_app(
             for client in (services.llm, services.llm_cloud, services.llama, services.spotify, services.whatsapp, services.tts):
                 if client is not None and hasattr(client, "aclose"):
                     await client.aclose()
+            if background and services.library is not None:
+                services.library.close()
 
     app = FastAPI(title="NICKEL", version=VERSION, lifespan=lifespan)
 
@@ -327,17 +347,19 @@ def create_app(
             images = await asyncio.to_thread(save_images, payload.get("images"), settings.media_dir)
         except ImageError as exc:
             raise HTTPException(422, str(exc)) from exc
-        if not text and not images:
+        files = chat_files(payload.get("files"))
+        if not text and not images and not files:
             raise HTTPException(400, "Mensagem vazia.")
+        blank = NO_IMAGE_TEXT if images else NO_FILE_TEXT
         think = payload.get("think")
         speak = payload.get("speak")
         with run_scope(new_run_id()):  # a fala herda o run_id do turno (mesma execução no Monitor)
             reply = await agent.handle(
                 Turn(
                     channel="ui",
-                    text=text or NO_IMAGE_TEXT,
+                    text=text or blank,
                     images=[image.b64 for image in images],
-                    attachments=[{"type": "image", "path": str(i.path), "mime": i.mime} for i in images],
+                    attachments=[{"type": "image", "path": str(i.path), "mime": i.mime} for i in images] + files,
                     think=think if isinstance(think, bool) else None,
                 )
             )
@@ -345,6 +367,70 @@ def create_app(
             if wants and services.tts is not None and reply.text.strip():
                 spawn(services.speak(reply.text, source="ui"))  # a resposta HTTP não espera a fala
         return {"text": reply.text, "pending_action_id": reply.pending_action_id, "links": reply.links}
+
+    # ------------------------------------------------------------------ Arquivos
+    def file_store():
+        if services.files is None:
+            raise HTTPException(409, "Os anexos não estão disponíveis nesta instalação.")
+        return services.files
+
+    def public_file(row: dict[str, Any]) -> dict[str, Any]:
+        return {key: row[key] for key in ("id", "name", "size", "tokens", "pages")} | {
+            "inline": row["tokens"] <= services.files.inline_limit(),
+            "saved": bool(row["saved_path"]),
+        }
+
+    def chat_files(ids: Any) -> list[dict[str, Any]]:
+        if ids is None:
+            return []
+        if not isinstance(ids, list) or len(ids) > MAX_FILES:
+            raise HTTPException(422, f"Envie no máximo {MAX_FILES} arquivos por mensagem.")
+        found = []
+        for file_id in dict.fromkeys(str(item) for item in ids):
+            row = file_store().get(file_id)
+            if row is None:
+                raise HTTPException(422, "Um dos arquivos não existe mais. Anexe de novo.")
+            found.append({"type": "file", **{key: row[key] for key in ("id", "name", "size", "pages")}})
+        return found
+
+    @app.post("/api/files", status_code=201)
+    async def upload_file(request: Request, x_file_name: str = Header(default="")) -> dict[str, Any]:
+        store = file_store()
+        data = bytearray()
+        async for piece in request.stream():
+            data += piece
+            if len(data) > MAX_FILE_BYTES:
+                raise HTTPException(413, f"Arquivo grande demais: o limite é {MAX_FILE_BYTES // 1024 // 1024} MB.")
+        try:
+            return public_file(await store.add(unquote(x_file_name), bytes(data)))
+        except FileError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/files/{file_id}")
+    async def download_file(file_id: str) -> FileResponse:
+        row = file_store().get(file_id)
+        path = services.files.original(row) if row else None
+        if path is None:
+            raise HTTPException(404, "Arquivo não encontrado (os anexos são apagados depois de 30 dias).")
+        return FileResponse(
+            path,
+            media_type=FILE_MIMES[path.suffix],
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(row['name'])}",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.delete("/api/files/{file_id}")
+    async def delete_file(file_id: str) -> dict[str, bool]:
+        return {"deleted": await asyncio.to_thread(file_store().remove, file_id)}
+
+    @app.post("/api/files/{file_id}/save")
+    async def save_file(file_id: str) -> dict[str, str]:
+        try:
+            return {"path": await asyncio.to_thread(file_store().save_to_vault, file_id)}
+        except FileError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     # ------------------------------------------------------------------ Modelo local
     def managed_llama():
@@ -573,8 +659,18 @@ def create_app(
         )
 
     @app.get("/api/memory")
-    async def memory() -> list[dict[str, str]]:
+    async def memory() -> list[dict[str, Any]]:
         return services.memory.all()
+
+    @app.post("/api/memory/pin")
+    async def pin_memory(payload: dict[str, Any]) -> dict[str, Any]:
+        """Marca "sempre": o item acompanha toda mensagem, mesmo com muitas memórias."""
+        key, pinned = payload.get("key"), payload.get("pinned")
+        if not isinstance(key, str) or not isinstance(pinned, bool):
+            raise HTTPException(422, "Informe `key` e `pinned`.")
+        if not services.memory.pin(key, pinned):
+            raise HTTPException(404, "Esse item não está na memória.")
+        return {"key": key, "pinned": pinned}
 
     @app.delete("/api/memory/{key}")
     async def forget(key: str) -> dict[str, Any]:

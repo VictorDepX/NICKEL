@@ -64,6 +64,8 @@ class Services:
     spotify: Any = None
     music: Any = None
     obsidian: Any = None
+    library: Any = None  # índice de busca (notas, arquivos, memória)
+    files: Any = None  # anexos da Conversa
     stt: Any = None
     tts: Any = None
     recorder: Any = None
@@ -273,6 +275,8 @@ def resolve_tts_provider(settings: Settings) -> str | None:
 
 def build_services(settings: Settings, llm: LLMClient | None = None) -> Services:
     from nickel.channels.whatsapp import WhatsAppClient
+    from nickel.core.files import FileStore
+    from nickel.core.library import Library
     from nickel.core.llama_runtime import LlamaRuntime
     from nickel.core.outbound import Outbound
     from nickel.integrations.google import CalendarService, GmailService, GoogleAuth
@@ -292,6 +296,9 @@ def build_services(settings: Settings, llm: LLMClient | None = None) -> Services
     if module_available("shazamio"):
         services.music = MusicFinder(services.spotify)
     services.obsidian = ObsidianVault(settings.obsidian_vault_path, settings.obsidian_notes_dir)
+
+    services.library = Library.from_settings(settings, services.obsidian, services.audit)
+    services.files = FileStore(settings, services.db, services.library)
 
     if module_available("faster_whisper"):
         from nickel.speech.stt import WhisperTranscriber

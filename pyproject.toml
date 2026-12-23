@@ -31,6 +31,16 @@ voice = [
   "sounddevice>=0.5",
   "numpy>=1.26",
 ]
+search = [
+  "onnxruntime>=1.20",
+  "tokenizers>=0.20",
+  "huggingface-hub>=0.26",
+  "numpy>=1.26",
+]
+files = [
+  "markitdown[docx,xlsx,pptx]>=0.1.3",
+  "pypdfium2>=4.30",
+]
 music = [
   "shazamio>=0.7",
   "yt-dlp>=2025.1.1",
@@ -42,12 +52,13 @@ server = [
   "piper-tts>=1.3",
   "shazamio>=0.7",
   "yt-dlp>=2025.1.1",
+  "nickel[search,files]",
 ]
 dev = [
   "pytest>=8.3",
   "pyflakes>=3.2",
 ]
-all = ["nickel[voice,music]"]
+all = ["nickel[voice,music,search,files]"]
 
 [project.scripts]
 nickel = "nickel.cli:main"

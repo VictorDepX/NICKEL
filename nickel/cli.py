@@ -100,6 +100,12 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return run_evals(load_settings(), only=args.only, repeat=args.repeat, compare=args.compare, out=args.out)
 
 
+def cmd_notes(args: argparse.Namespace) -> int:
+    from nickel.notes_cli import main as run_notes
+
+    return run_notes(load_settings(), query=" ".join(args.query), index=args.index, check=args.check)
+
+
 def cmd_keys(_args: argparse.Namespace) -> int:
     from cryptography.fernet import Fernet
 
@@ -188,6 +194,19 @@ async def _doctor() -> int:
     line(bool(settings.bridge_token), "BRIDGE_TOKEN", "gere com `nickel keys`")
     vault_ok = bool(settings.obsidian_vault_path and settings.obsidian_vault_path.is_dir())
     line(vault_ok, f"Vault Obsidian ({settings.obsidian_vault_path})", "a pasta não existe; ajuste OBSIDIAN_VAULT_PATH no .env")
+    if vault_ok:
+        from nickel.core.embedder import Embedder
+
+        if not settings.semantic_search:
+            line(True, "Busca nas notas só por palavras (SEMANTIC_SEARCH=false)")
+        elif missing := Embedder.missing_packages():
+            line(False, f"Busca por significado (falta {', '.join(missing)})", extra("search"))
+        else:
+            ready = Embedder(settings.data_dir / "models" / "e5-small").downloaded
+            line(ready, "Modelo de busca (e5-small, ~130 MB)", "o NICKEL baixa sozinho ao subir, ou rode `nickel notes --index`")
+    from nickel.core.files import missing_packages
+
+    line(not missing_packages(), "Leitura de PDF, DOCX, XLSX e PPTX", extra("files"))
     stt_ok = module_available("faster_whisper")
     line(stt_ok, f"faster-whisper (STT {settings.stt_model}, {settings.stt_device})", extra("voice"))
     if stt_ok and settings.stt_device == "cuda" and not _has_cuda():
@@ -347,6 +366,11 @@ def main(argv: list[str] | None = None) -> int:
     evals.add_argument("--compare", help="JSON de uma avaliação anterior")
     evals.add_argument("--out", help="Onde gravar o JSON (padrão: data/evals/<data>.json)")
     evals.set_defaults(func=cmd_eval)
+    notes = sub.add_parser("notes", help="Busca nas notas do vault, carrega o índice ou mede a busca")
+    notes.add_argument("query", nargs="*", help="O que procurar")
+    notes.add_argument("--index", action="store_true", help="Baixa o modelo de busca e indexa tudo agora")
+    notes.add_argument("--check", metavar="ARQUIVO", help="Mede a busca com perguntas suas (`pergunta ; título da nota` por linha)")
+    notes.set_defaults(func=cmd_notes)
     sub.add_parser("listen", help="Alterna gravar/parar (use num atalho de teclado)").set_defaults(func=cmd_listen)
     sub.add_parser("chat", help="Conversa por texto no terminal").set_defaults(func=cmd_chat)
     sub.add_parser("keys", help="Gera OAUTH_TOKEN_KEY e BRIDGE_TOKEN").set_defaults(func=cmd_keys)

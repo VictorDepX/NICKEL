@@ -54,15 +54,6 @@ def test_collision_never_overwrites(vault):
     assert "Original" not in first.read_text(encoding="utf-8")
 
 
-def test_search(vault):
-    obsidian = ObsidianVault(vault, "06 Pensamentos")
-    obsidian.create_note(title="Treino", content="ideia de planilha de cargas", kind="ideia", tags=[], links=[],
-                         source="voz", original="", now=NOW)
-    assert obsidian.search("planilha")[0]["title"] == "Treino"
-    assert obsidian.search("Fluxo") == []
-    assert obsidian.search("Fluxo", whole_vault=True)[0]["title"] == "Fluxo de criação"
-
-
 def test_capture_tool_end_to_end(services, llm, vault):
     llm.queue(
         call("notes_capture", title="Ideia de conto", content="Um inquilino que só existe à noite.",

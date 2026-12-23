@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Atualiza o NICKEL neste PC: código, pacotes de voz e música, .env e reinício.
+  Atualiza o NICKEL neste PC: código, pacotes, .env e reinício.
 .DESCRIPTION
   Pode rodar quantas vezes quiser. Guarda uma cópia do .env antes de mexer nele e só acrescenta ou corrige
   as chaves listadas abaixo; o resto fica como está.
@@ -31,9 +31,11 @@ Step "Código"
 git pull --ff-only origin v2
 Check "git pull"
 
-Step "Pacotes (voz e música)"
+Step "Pacotes (voz, busca, arquivos e música)"
 & $python -m pip install --disable-pip-version-check -q -e ".[voice]"
 Check "pip install (voz)"
+& $python -m pip install --disable-pip-version-check -q -e ".[search,files]"
+if ($LASTEXITCODE -ne 0) { Write-Warning "Os pacotes de busca e de leitura de arquivos não instalaram; a busca fica só por palavras." }
 & $python -m pip install --disable-pip-version-check -q -e ".[music]"
 if ($LASTEXITCODE -ne 0) { Write-Warning "Os pacotes de música não instalaram; o resto segue normalmente." }
 

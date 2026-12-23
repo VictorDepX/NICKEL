@@ -15,6 +15,11 @@ _MODEL_STATE = {
     "sleeping": "em repouso; volta no próximo pedido",
     "off": "desligado; liga no próximo pedido",
 }
+_INDEX_STATE = {
+    "words": "busca só por palavras",
+    "downloading": "baixando o modelo de busca",
+    "ready": "busca por significado",
+}
 UNCONFIGURED = {"disabled", "needs_configuration"}
 
 
@@ -34,6 +39,17 @@ def _oauth(id_: str, name: str, info: dict[str, Any], path: str) -> dict[str, An
     if status == "needs_connection":
         return _item(id_, name, "warn", "falta autorizar", path)
     return _item(id_, name, "bad", str(info.get("message") or status))
+
+
+def _vault_detail(index: dict[str, Any] | None) -> str:
+    if not index:
+        return "vault encontrado"
+    if index["state"] == "indexing":
+        done = index["chunks"] - index["pending"]
+        state = f"indexando {100 * done // max(1, index['chunks'])}%"
+    else:
+        state = _INDEX_STATE[index["state"]]
+    return f"{index['notes']} notas · {state}"
 
 
 def build_connectors(snapshot: dict[str, Any], *, whatsapp: bool, music: bool, reminders: bool, obsidian_path: str) -> dict[str, Any]:
@@ -64,7 +80,8 @@ def build_connectors(snapshot: dict[str, Any], *, whatsapp: bool, music: bool, r
             connectors.append(item)
     if obsidian_path:
         available = bool((snapshot.get("obsidian") or {}).get("available"))
-        connectors.append(_item("obsidian", "Obsidian", "ok" if available else "bad", "vault encontrado" if available else f"vault não encontrado: {obsidian_path}"))
+        detail = _vault_detail((snapshot.get("obsidian") or {}).get("index")) if available else f"vault não encontrado: {obsidian_path}"
+        connectors.append(_item("obsidian", "Obsidian", "ok" if available else "bad", detail))
     if music:
         connectors.append(_item("music", "Reconhecimento musical", "ok", "shazamio"))
 

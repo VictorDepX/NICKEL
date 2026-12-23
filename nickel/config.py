@@ -34,6 +34,10 @@ def _str(env: Mapping[str, str], key: str, default: str | None = None) -> str | 
     return raw.strip()
 
 
+def _list(env: Mapping[str, str], key: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in (env.get(key) or "").split(",") if item.strip())
+
+
 @dataclass(frozen=True)
 class Settings:
     # Geral
@@ -99,6 +103,11 @@ class Settings:
     # Obsidian
     obsidian_vault_path: Path | None = None
     obsidian_notes_dir: str = "Pessoal/Pensamentos"
+    obsidian_search_exclude: tuple[str, ...] = ()  # pastas do vault que a busca ignora
+    notes_in_cloud: bool = False  # notas podem ir para o modelo de nuvem de um workspace `backend: cloud`
+
+    # Busca por significado (notas, arquivos e memória); desligada, a busca usa só palavras
+    semantic_search: bool = True
 
     # Voz
     voice_enabled: bool = True
@@ -140,6 +149,10 @@ class Settings:
     @property
     def media_dir(self) -> Path:
         return self.data_dir / "media"
+
+    @property
+    def files_dir(self) -> Path:
+        return self.data_dir / "files"
 
     def with_overrides(self, **changes: object) -> "Settings":
         return replace(self, **changes)
@@ -196,6 +209,9 @@ class Settings:
             wa_slow_notice_seconds=_float(env, "WA_SLOW_NOTICE_SECONDS", cls.wa_slow_notice_seconds),
             obsidian_vault_path=Path(vault).expanduser() if vault else None,
             obsidian_notes_dir=_str(env, "OBSIDIAN_NOTES_DIR", cls.obsidian_notes_dir),
+            obsidian_search_exclude=_list(env, "OBSIDIAN_SEARCH_EXCLUDE"),
+            notes_in_cloud=_bool(env, "NOTES_IN_CLOUD", cls.notes_in_cloud),
+            semantic_search=_bool(env, "SEMANTIC_SEARCH", cls.semantic_search),
             voice_enabled=_bool(env, "VOICE_ENABLED", cls.voice_enabled),
             stt_model=_str(env, "STT_MODEL", cls.stt_model),
             stt_device=_str(env, "STT_DEVICE", cls.stt_device),

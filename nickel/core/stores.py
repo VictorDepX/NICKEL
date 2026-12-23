@@ -311,18 +311,30 @@ class MemoryStore:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def save(self, key: str, value: str) -> None:
+    def save(self, key: str, value: str, *, pinned: bool | None = None) -> None:
+        """`pinned=None` mantém a marca "sempre" de um item que já existe."""
         self.db.execute(
-            "INSERT INTO memory (key, value, created_at) VALUES (?, ?, ?)"
+            "INSERT INTO memory (key, value, created_at, pinned) VALUES (?, ?, ?, ?)"
             " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key.strip(), value.strip(), iso(utcnow())),
+            (key.strip(), value.strip(), iso(utcnow()), int(bool(pinned))),
         )
+        if pinned is not None:
+            self.pin(key, pinned)
+
+    def pin(self, key: str, pinned: bool) -> bool:
+        return bool(self.db.delete("UPDATE memory SET pinned = ? WHERE key = ?", (int(pinned), key.strip())))
+
+    def touch(self, keys: list[str]) -> None:
+        now = iso(utcnow())
+        for key in keys:
+            self.db.execute("UPDATE memory SET last_used_at = ? WHERE key = ?", (now, key))
 
     def delete(self, key: str) -> bool:
         return bool(self.db.execute("DELETE FROM memory WHERE key = ?", (key.strip(),)))
 
-    def all(self) -> list[dict[str, str]]:
-        return self.db.query("SELECT key, value, created_at FROM memory ORDER BY key")
+    def all(self) -> list[dict[str, Any]]:
+        rows = self.db.query("SELECT key, value, created_at, pinned, last_used_at FROM memory ORDER BY key")
+        return [{**row, "pinned": bool(row["pinned"])} for row in rows]
 
 
 class StateStore:

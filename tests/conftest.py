@@ -9,6 +9,8 @@ from cryptography.fernet import Fernet
 
 from nickel.config import Settings
 from nickel.core.db import Database
+from nickel.core.files import FileStore
+from nickel.core.library import Library
 from nickel.core.llm import LLMReply, ToolCall
 from nickel.core.outbound import Outbound
 from nickel.integrations.obsidian import ObsidianVault
@@ -118,6 +120,8 @@ def llm() -> FakeLLM:
 def services(settings: Settings, llm: FakeLLM) -> Services:
     services = Services.core(settings, llm, Database(":memory:"))
     services.obsidian = ObsidianVault(settings.obsidian_vault_path, settings.obsidian_notes_dir)
+    services.library = Library(settings, services.obsidian, services.audit)  # sem modelo: só palavras
+    services.files = FileStore(settings, services.db, services.library)
     services.whatsapp = FakeWhatsApp()
     services.outbound = Outbound(services)
     services.reminders = ReminderService(services)
