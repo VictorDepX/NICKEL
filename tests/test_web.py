@@ -106,11 +106,11 @@ def test_search_skips_engines_that_block_or_return_internal_links(monkeypatch):
     def search(engine, query, limit, recent):
         tried.append(engine)
         good = {"title": "Clima", "href": "https://clima.example/", "body": "x"}
-        return {"yahoo": [], "duckduckgo": [{"title": "x", "href": "/go/v1/abc"}], "brave": [good]}[engine]
+        return [[], [{"title": "x", "href": "/go/v1/abc"}], [good]][len(tried) - 1]
 
     monkeypatch.setattr(client, "_search", search)
     assert [item["url"] for item in run(client.search("clima"))] == ["https://clima.example/"]
-    assert tried == ["yahoo", "duckduckgo", "brave"]
+    assert tried == ["yahoo", "yahoo", "auto"]
 
 
 def test_an_empty_search_is_reported_as_a_failure(services, monkeypatch):

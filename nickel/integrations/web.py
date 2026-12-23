@@ -24,7 +24,7 @@ MAX_BYTES = 3 * 1024 * 1024
 MAX_HOPS = 5
 MAX_ALLOWED = 300
 TIMEOUT = 15.0
-ENGINES = ("yahoo", "duckduckgo", "brave", "mojeek", "startpage")
+ENGINES = ("yahoo", "yahoo", "auto", "auto")  # o Yahoo falha às vezes e acerta em seguida; `auto` sorteia entre todos
 _AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 _URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 
@@ -97,10 +97,10 @@ class WebClient:
         return clean_url(url) in self._allowed
 
     async def search(self, query: str, *, limit: int = 5, recent: str | None = None) -> list[dict[str, str]]:
-        """Tenta um buscador por vez até um trazer links de verdade.
+        """Insiste até um buscador trazer links de verdade.
 
-        O modo automático do ddgs sorteia o buscador: medido no PC em 23/12/2026, metade respondia vazio (bloqueio)
-        e um devolvia endereços internos em vez dos sites. "Vazio" e "bloqueado" chegam iguais.
+        Medido no PC em 23/12/2026: DuckDuckGo, Brave, Mojeek e Startpage sempre vazios (bloqueio), e um dos
+        buscadores do modo automático devolve endereços internos em vez dos sites. "Vazio" e "bloqueado" chegam iguais.
         """
         for engine in ENGINES:
             found = await asyncio.to_thread(self._search, engine, query, limit, recent)
