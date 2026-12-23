@@ -478,3 +478,24 @@ test("turno e confirmação de outra conversa não aparecem nesta", async () => 
   expect(await screen.findByText(/criar lembrete/)).toBeInTheDocument();
   expect(screen.getAllByText(/web_search/).length).toBeGreaterThan(0);
 });
+
+test("depois de refazer uma resposta recém-recebida, a antiga não volta", async () => {
+  const old = [message(1, "user", "oi"), message(2, "assistant", "resposta velha")];
+  const fresh = [message(3, "user", "oi"), message(4, "assistant", "resposta nova")];
+  chatRoute("/conversa");
+  await screen.findByText(/Geral/);
+  const answer = (text: string, history: api.StoredMessage[]) =>
+    vi.mocked(api.sendChat).mockImplementationOnce(async () => {
+      vi.mocked(api.getMessages).mockResolvedValue(history);
+      return { text, pending_action_id: null, links: [] };
+    });
+  answer("resposta velha", old);
+  typeAndSend("oi");
+  const again = await screen.findByRole("button", { name: "Repetir" });
+  answer("resposta nova", fresh);
+  fireEvent.click(again);
+  expect(await screen.findByText("resposta nova")).toBeInTheDocument();
+  await screen.findByRole("button", { name: "Repetir" });
+  expect(screen.queryByText("resposta velha")).toBeNull();
+  expect(screen.getAllByText("oi")).toHaveLength(1);
+});

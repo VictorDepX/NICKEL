@@ -135,7 +135,7 @@ export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = tr
             {part}
           </span>
         ))}
-        {from === "assistant" && text.trim() ? (
+        {from === "assistant" && text.trim() && onCopy ? (
           <MessageActions className="ml-1">
             <MessageAction
               label="Ouvir"

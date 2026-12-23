@@ -51,6 +51,11 @@ A primeira instalação (llama.cpp, modelo e `.venv`) está no [guia do Windows]
 - **Arquivos.** Anexe até 3 (PDF, DOCX, XLSX, PPTX, CSV, TXT, MD; 20 MB cada). Os curtos vão inteiros para o modelo; os longos ele lê por partes. São apagados em 30 dias; *Salvar no vault* guarda uma cópia em `Pessoal/Arquivos`.
 - **Notas.** Pergunte sobre qualquer assunto do vault, com as suas palavras. O índice (`data/index.db`) é feito em segundo plano, com o NICKEL livre e pelo menos 1,5 GB de RAM sobrando. As notas não vão para modelos de nuvem, a menos que você ligue `NOTES_IN_CLOUD`; `OBSIDIAN_SEARCH_EXCLUDE` tira pastas da busca.
 - **Memória.** Até ~30 itens, todos acompanham a mensagem. Acima disso, só os marcados com o alfinete (*sempre*) e os ligados ao pedido. O Monitor mostra quais foram.
+- **Conversas.** Cada área tem uma conversa contínua, que também recebe WhatsApp, voz e lembretes. As conversas novas têm histórico próprio; **Ctrl+K** busca em todas. A resposta aparece enquanto é escrita, *Parar* guarda o que já saiu, e *Repetir* e *Editar* refazem a última pergunta.
+- **Internet.** O NICKEL pesquisa sem chave (`ddgs`) e lê páginas públicas. Ele só abre links que você mandou ou que a pesquisa trouxe, e nunca endereços da sua rede. `WEB_SEARCH=false` desliga.
+- **Rotinas.** Pedidos em horário fixo, como um briefing às 8h. Cada rotina tem a própria conversa, avisa quando termina e desliga o modelo se foi ela que o ligou. Sem RAM ou com um vídeo renderizando, ela tenta de novo a cada 10 min, por até 3 h.
+- **Vídeos.** Quando um `ffmpeg` de outro programa começa a renderizar, o modelo sai da memória (`LLAMA_YIELD_TO`), e não liga até ele acabar.
+- **Cópia do banco.** Uma por dia em `data/backups`, com 7 guardadas (`BACKUP_DIR`, `BACKUP_KEEP`). Para restaurar: `nickel down`, copie o arquivo escolhido para `data/nickel.db` e apague `data/nickel.db-wal` e `data/nickel.db-shm`. A auditoria guarda 30 dias (`AUDIT_DAYS`).
 - **Lembretes.** Avisam por notificação do Windows, na interface aberta, em voz alta (`REMINDER_SPEAK`) e no WhatsApp. O que vencer com o NICKEL desligado aparece como *perdido*.
 
 ## Requisitos (Linux)

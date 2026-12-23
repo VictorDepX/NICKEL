@@ -96,6 +96,9 @@ function useChatInvalidation() {
     if (fresh.some((e) => e.kind === "confirmation")) {
       void queryClient.invalidateQueries({ queryKey: PENDING_KEY });
     }
+    if (fresh.some((e) => e.kind === "prompt")) {
+      void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY }); // a primeira mensagem já deu o título
+    }
     if (fresh.some((e) => e.kind === "confirmation" || (e.kind === "turn" && (e.status === "done" || e.status === "error")))) {
       void queryClient.invalidateQueries({ queryKey: MESSAGES_KEY });
       void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
@@ -236,7 +239,10 @@ function Chat({ chat }: { chat: string | null }) {
     setError(null);
     setSending(true);
     const original = replaceId === undefined ? undefined : messages.data?.find((m) => m.id === replaceId);
-    if (replaceId !== undefined) setHiddenFrom(replaceId);
+    if (replaceId !== undefined) {
+      setHiddenFrom(replaceId);
+      setLocals([]); // as cópias locais do que está sendo refeito não têm mais par no servidor e voltariam à tela
+    }
     const mine = addLocal("user", value || original?.content || (images.length ? NO_IMAGE_TEXT : NO_FILE_TEXT), images, files);
     if (original) setLocals((prev) => prev.map((m) => (m.key === mine.key ? { ...m, attachments: original.attachments } : m)));
     try {
