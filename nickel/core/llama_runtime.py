@@ -260,7 +260,7 @@ class LlamaRuntime:
             return
         program = await self._rendering()
         if program == OLLAMA:
-            detail = "o Ollama está com um modelo na memória, e os dois não cabem no PC. Peça de novo quando ele terminar (ou feche com `ollama stop`)"
+            detail = "o Ollama está com um modelo na memória, e os dois não cabem no PC. Peça de novo em alguns minutos: ele libera a memória sozinho depois do último uso"
         elif program:
             detail = f"há um vídeo sendo renderizado ({program}), e os dois não cabem na RAM. Peça de novo quando ele acabar"
         elif needed > 0 and (free := _free_gb()) < needed:
