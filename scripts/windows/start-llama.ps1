@@ -25,7 +25,7 @@ param(
     [int]$NCpuMoe = 20,
     [int]$Threads = 0,
     [int]$IdleSeconds = 0,
-    [int]$CacheRam = 2048,
+    [int]$CacheRam = 1024,
     [int]$Checkpoints = 8,
     [int]$ImageTokens = 280,
     [switch]$Check,   # só confere se o executável e os arquivos do modelo existem

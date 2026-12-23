@@ -45,7 +45,7 @@ A primeira instalação (llama.cpp, modelo e `.venv`) está no [guia do Windows]
 | `nickel notes "assunto"` | Busca nas notas pelo terminal. `--index` indexa tudo agora; `--check perguntas.txt` mede a busca com perguntas suas (`pergunta ; título da nota` por linha) |
 | `nickel eval` | Mede o modelo real num conjunto fixo de pedidos, sem tocar nos seus dados |
 
-- **Modelo sob demanda.** O NICKEL liga o `llama-server` no primeiro pedido (de 30 s a 2 min). Depois de `LLAMA_IDLE_MINUTES` sem uso (padrão: 20), o modelo sai da memória e volta no pedido seguinte. No painel *Recursos* há um botão para ligar e desligar na hora.
+- **Modelo sob demanda.** O NICKEL liga o `llama-server` no primeiro pedido (de 30 s a 2 min). Depois de `LLAMA_IDLE_MINUTES` sem uso (padrão: 20), o modelo sai da memória e volta no pedido seguinte. Com menos de `LLAMA_MIN_FREE_GB` livres (padrão: 12), ele não liga e diz o motivo. No painel *Recursos* há um botão para ligar e desligar na hora.
 - **Voz.** Aperte **Ctrl+Alt+N** (`VOICE_HOTKEY`) em qualquer programa, espere o bipe e fale. Ele para sozinho após 1,5 s de silêncio; apertar enquanto ele fala interrompe. A transcrição roda na CPU (`STT_MODEL=small`, ~1 GB de RAM).
 - **Fotos.** Anexe, cole ou solte até 4 imagens na Conversa. O módulo de visão ocupa ~1,5 GB a mais, então só é carregado quando chega uma foto: a primeira espera uma nova carga do modelo. As perguntas seguintes ainda enxergam a última foto.
 - **Arquivos.** Anexe até 3 (PDF, DOCX, XLSX, PPTX, CSV, TXT, MD; 20 MB cada). Os curtos vão inteiros para o modelo; os longos ele lê por partes. São apagados em 30 dias; *Salvar no vault* guarda uma cópia em `Pessoal/Arquivos`.

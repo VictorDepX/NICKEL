@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import textwrap
+import types
 
 import httpx
 import pytest
@@ -166,6 +167,7 @@ def test_missing_files_reports_the_script_reason(tmp_path, monkeypatch):
 
 def test_vision_is_loaded_only_for_photos_and_dropped_after_idle(tmp_path, monkeypatch):
     monkeypatch.setattr(llama_runtime.sys, "platform", "win32")
+    monkeypatch.setattr(llama_runtime.psutil, "virtual_memory", lambda: types.SimpleNamespace(available=16 * 2**30))
     server = {"up": False, "vision": False, "sleeping": False}
 
     def handler(request):
@@ -205,3 +207,31 @@ def test_vision_is_loaded_only_for_photos_and_dropped_after_idle(tmp_path, monke
 def test_a_custom_server_is_never_restarted_for_vision(tmp_path):
     runtime = _runtime(tmp_path, _responses(vision=False), llm_vision=True)
     assert run(runtime.ensure(vision=True)) == "ready" and runtime.vision is False
+
+
+def _low_ram(monkeypatch, free_gb: float) -> None:
+    memory = types.SimpleNamespace(available=free_gb * 2**30)
+    monkeypatch.setattr(llama_runtime.psutil, "virtual_memory", lambda: memory)
+
+
+def _managed(tmp_path, handler, **changes) -> LlamaRuntime:
+    command = ["powershell.exe", "-File", str(llama_runtime.START_SCRIPT)]
+    return LlamaRuntime(
+        _settings(tmp_path, **changes), _audit(), command=command, transport=httpx.MockTransport(handler)
+    )
+
+
+@pytest.mark.parametrize("handler", [_responses(health=404), _responses(sleeping=True)], ids=["desligado", "repouso"])
+def test_low_memory_keeps_the_model_off_and_says_why(tmp_path, monkeypatch, handler):
+    _low_ram(monkeypatch, 10.94)
+    runtime = _managed(tmp_path, handler)
+    monkeypatch.setattr(runtime, "_spawn", lambda vision=False: pytest.fail("não devia ligar"))
+    with pytest.raises(LlamaError, match="há 10,9 GB livres e ele precisa de 12"):
+        run(runtime.ensure())
+    assert _statuses(runtime.audit) == ["error"]
+
+
+@pytest.mark.parametrize(("handler", "changes"), [(_responses(), {}), (_responses(sleeping=True), {"llama_min_free_gb": 0})])
+def test_low_memory_is_ignored_when_loaded_or_turned_off(tmp_path, monkeypatch, handler, changes):
+    _low_ram(monkeypatch, 3)
+    assert run(_managed(tmp_path, handler, **changes).ensure()) in {"ready", "sleeping"}

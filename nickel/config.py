@@ -62,6 +62,7 @@ class Settings:
     llm_vision: bool = False  # sobe o llama-server com o mmproj (fotos)
     llama_autostart: bool = True  # liga o llama-server local no primeiro pedido
     llama_idle_minutes: int = 20  # ocioso por esse tempo, o modelo sai da memória (0 = nunca)
+    llama_min_free_gb: float = 12.0  # com menos RAM livre que isso, não liga o modelo (0 = não confere)
     llama_start_command: str | None = None  # substitui scripts/windows/start-llama.ps1
     agent_max_steps: int = 6
     agent_history_messages: int = 16
@@ -182,6 +183,7 @@ class Settings:
             llm_vision=_bool(env, "LLM_VISION", cls.llm_vision),
             llama_autostart=_bool(env, "LLAMA_AUTOSTART", cls.llama_autostart),
             llama_idle_minutes=_int(env, "LLAMA_IDLE_MINUTES", cls.llama_idle_minutes),
+            llama_min_free_gb=_float(env, "LLAMA_MIN_FREE_GB", cls.llama_min_free_gb),
             llama_start_command=_str(env, "LLAMA_START_COMMAND"),
             agent_max_steps=_int(env, "AGENT_MAX_STEPS", cls.agent_max_steps),
             agent_history_messages=_int(env, "AGENT_HISTORY_MESSAGES", cls.agent_history_messages),

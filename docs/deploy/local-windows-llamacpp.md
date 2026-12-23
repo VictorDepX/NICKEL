@@ -38,9 +38,10 @@ Padrão medido numa RX 6600 8 GB com 20 GB de RAM: `--n-cpu-moe 30` e `--load-mo
 
 O script também limita a memória, porque os padrões do llama-server são altos para este PC:
 
-- `--cache-ram 2048`: o cache de prompts tem teto padrão de 8 GB, e o log de novembro mostra que ele o atingiu e passou a descartar entradas.
+- `--cache-ram 1024`: o cache de prompts tem teto padrão de 8 GB, e o log de novembro mostra que ele o atingiu e passou a descartar entradas.
 - `--ctx-checkpoints 8` (padrão: 32): o Gemma 4 guarda checkpoints grandes, e há relatos de falta de RAM com eles e o mmproj ([llama.cpp #21690](https://github.com/ggml-org/llama.cpp/issues/21690)).
 - `--sleep-idle-seconds`: ocioso, o servidor descarrega o modelo e o recarrega no pedido seguinte.
+- `LLAMA_MIN_FREE_GB=12` no `.env`: com menos RAM livre, o NICKEL não liga o modelo. Em 23/12, com 10,9 GB livres e um vídeo renderizando, a memória virtual acabou e o PC travou por ~25 min.
 - Com `-Vision`, o mmproj fica na CPU (`--no-mmproj-offload`) porque a VRAM já está quase cheia, e cada foto usa até 280 tokens.
 
 ## 4. Medir

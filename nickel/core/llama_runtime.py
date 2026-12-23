@@ -9,6 +9,9 @@ memória), `ready` (modelo carregado).
 
 Fotos exigem o mmproj, que ocupa mais ~1,5 GB de RAM num PC em que o modelo já usa quase tudo. Por isso o
 servidor sobe sem ele e só é reiniciado com visão quando chega uma foto; no repouso seguinte, volta sem.
+
+Carregar o modelo sem RAM livre esgota a memória virtual do Windows e trava o PC inteiro. Antes de ligar ou
+acordar o modelo, `LLAMA_MIN_FREE_GB` é conferido, e o pedido falha com o motivo.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
+import psutil
 
 from nickel.core.host import NO_WINDOW, kill_tree, listener
 
@@ -142,6 +146,8 @@ class LlamaRuntime:
         """Garante um servidor respondendo. Devolve `ready` ou `sleeping` (o próximo pedido recarrega o modelo)."""
         async with self._lock:  # duas mensagens juntas não sobem dois servidores
             state = await self.state()
+            if state in {"off", "sleeping"}:
+                self._check_memory()
             if state in {"ready", "sleeping"} and not self._wrong_vision(state, vision):
                 return state
             started = time.monotonic()
@@ -196,6 +202,20 @@ class LlamaRuntime:
         await self._client.aclose()
 
     # ---------------------------------------------------------------- internos
+    def _check_memory(self) -> None:
+        needed = self.settings.llama_min_free_gb
+        if needed <= 0 or str(START_SCRIPT) not in (self.command or []):
+            return
+        free = psutil.virtual_memory().available / 2**30
+        if free >= needed:
+            return
+        detail = (
+            f"faltou RAM: há {_gb(free)} GB livres e ele precisa de {_gb(needed)}. "
+            "Feche programas pesados ou espere a renderização de vídeo acabar"
+        )
+        self.audit.record("model", self.settings.llm_model, "error", {"detail": detail})
+        raise LlamaError(detail)
+
     def _alive(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
@@ -244,6 +264,10 @@ class LlamaRuntime:
                 log.warning("O processo do llama-server demorou para encerrar.")
         self._process = None
         return stopped
+
+
+def _gb(value: float) -> str:
+    return f"{value:.1f}".removesuffix(".0").replace(".", ",")
 
 
 def _ms(started: float) -> int:
