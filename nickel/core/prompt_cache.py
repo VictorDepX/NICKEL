@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import mmap
 import os
 import shutil
 from pathlib import Path
@@ -29,21 +30,51 @@ class PromptCache:
         self.root = root
         self._client = client
         self._timeout = timeout
+        self._held: mmap.mmap | None = None
 
     def path(self, server: str, system: str, tools: list[dict[str, Any]] | None, think: bool) -> Path:
         """`server`: o que muda o estado além do texto (modelo, contexto, MTP)."""
         raw = json.dumps([server, system, tools or [], bool(think)], ensure_ascii=False, sort_keys=True)
         return self.directory / f"{hashlib.sha256(raw.encode()).hexdigest()[:20]}.bin"
 
+    def hold(self) -> None:
+        """Lê o arquivo mais usado enquanto o modelo carrega e o segura na RAM.
+
+        Carregar 13 GB despeja o resto do cache do Windows e ocupa o disco: lido só depois, o arquivo leva ~7 s; daqui, ~0,5 s.
+        """
+        self.release()
+        files = sorted(self.directory.glob("*.bin"), key=lambda file: file.stat().st_mtime)
+        if not files:
+            return
+        try:
+            with open(files[-1], "rb") as file:
+                view = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
+                while file.read(8 * 2**20):
+                    pass
+        except (OSError, ValueError) as exc:
+            log.warning("Não adiantei a leitura das instruções: %s", exc)
+            return
+        for page in range(0, len(view), mmap.PAGESIZE):
+            view[page]  # no conjunto de trabalho do NICKEL, as páginas não saem para dar lugar ao modelo
+        self._held = view
+
+    def release(self) -> None:
+        if self._held is not None:
+            self._held.close()
+            self._held = None
+
     async def recall(self, path: Path) -> int:
         """Devolve o estado salvo ao servidor. Tokens recuperados, ou 0 se não havia nada aproveitável."""
         if not path.is_file():
+            self.release()
             return 0
         try:
             response = await self._slot("restore", path.name)
         except httpx.HTTPError as exc:
             log.warning("Não recuperei as instruções do disco: %s", exc)
             return 0
+        finally:
+            self.release()
         if response.status_code >= 400:
             log.warning("O llama-server recusou %s: %s", path.name, response.text[:200])
             if response.status_code == 400:  # arquivo truncado ou de outra versão

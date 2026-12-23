@@ -141,3 +141,15 @@ def test_the_script_receives_the_folder(tmp_path, monkeypatch):
     command = llama_runtime.start_command(base)
     assert command[command.index("-SlotDir") + 1] == str(tmp_path / "prompt-cache")
     assert "-SlotDir" not in llama_runtime.start_command(base.with_overrides(llama_prompt_cache=False))
+
+
+def test_the_most_used_file_waits_in_memory_until_it_is_recalled(tmp_path):
+    cache = _cache(tmp_path, Server(tmp_path))
+    cache.hold()  # sem arquivos, nada a fazer
+    for age, name in enumerate(("novo", "velho")):
+        (tmp_path / f"{name}.bin").write_bytes(name.encode() * 5000)
+        os.utime(tmp_path / f"{name}.bin", (1000 - age, 1000 - age))
+    cache.hold()
+    assert cache._held[:4] == b"novo"
+    assert run(cache.recall(tmp_path / "novo.bin")) == 2800
+    assert cache._held is None  # a RAM volta para o PC

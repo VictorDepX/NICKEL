@@ -202,6 +202,8 @@ class LlamaRuntime:
             if lean and self._mtp:
                 self.audit.record("model", self.settings.llm_model, "starting", {"port": self.port, "vision": vision, "detail": NO_VRAM})
             await asyncio.to_thread(self._spawn, vision, lean and self._mtp)
+            if self.prompts is not None and not vision:
+                await asyncio.to_thread(self.prompts.hold)
             try:
                 await self._wait_ready(started)
                 return
@@ -238,6 +240,8 @@ class LlamaRuntime:
 
     async def recall(self, system: str, tools: list[dict[str, Any]] | None, think: bool) -> None:
         """Antes de um turno: põe no servidor as instruções guardadas, se as que estão lá são outras."""
+        if self.prompts is not None and self.vision:
+            self.prompts.release()
         if self.prompts is None or self.vision:  # com o mmproj carregado, o servidor não salva nem restaura slots
             return
         async with self._lock:
@@ -265,6 +269,8 @@ class LlamaRuntime:
         """Encerra o `llama-server` da porta configurada (e só ele). Devolve False se não havia nenhum."""
         async with self._lock:
             stopped = await asyncio.to_thread(self._stop)
+            if self.prompts is not None:
+                self.prompts.release()
         if stopped:
             self.audit.record("model", self.settings.llm_model, "stopped", {"port": self.port})
         return stopped
