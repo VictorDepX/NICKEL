@@ -26,6 +26,8 @@ export interface TurnView {
   runId: string;
   /** Canal do turno (`name` do turn/start): "ui", "whatsapp", "voice", "lembrete"… */
   channel: string | null;
+  /** Conversa avulsa do turno; `null` = a contínua. */
+  chat: string | null;
   startedAt: string | null;
   done: boolean;
   durationMs: number | null;
@@ -102,6 +104,7 @@ export function turnView(state: MonitorState, nowMs = Date.now()): TurnView | nu
   return {
     runId: state.runId,
     channel: start?.name ?? null,
+    chat: typeof start?.detail?.chat === "string" ? start.detail.chat : null,
     startedAt: start?.at ?? null,
     done: Boolean(end),
     durationMs: end?.duration_ms ?? null,

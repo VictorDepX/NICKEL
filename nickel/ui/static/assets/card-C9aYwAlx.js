@@ -1,0 +1,1 @@
+import{_n as e,an as t,yn as n}from"./index-nuo9ZzMm.js";n();var r=e();function i({className:e,...n}){return(0,r.jsx)(`div`,{"data-slot":`card`,className:t(`flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm`,e),...n})}export{i as t};

@@ -111,7 +111,57 @@ export interface ChatRequest {
   images?: string[];
   /** Ids de `uploadFile` (até 3). */
   files?: string[];
+  /** Conversa avulsa; ausente = a contínua da área ativa. */
+  conversation?: string;
+  /** Mensagem do usuário a refazer: ela e as seguintes saem do histórico. Sem texto, repete o original. */
+  replaceId?: number;
 }
+
+/** A resposta chegando: `onStart` traz o id para `stopChat`; `onText`, o texto acumulado. */
+export interface ChatHandlers {
+  onStart?: (runId: string) => void;
+  onText?: (text: string) => void;
+}
+
+/** Conversa avulsa (a contínua de cada área não aparece na lista). */
+export interface ConversationRow {
+  id: string;
+  workspace: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SearchHit {
+  id: number;
+  /** `null`: conversa contínua. */
+  conversation: string | null;
+  workspace: string;
+  title: string;
+  role: string;
+  content: string;
+  created_at: string;
+}
+
+export interface Routine {
+  id: number;
+  title: string;
+  prompt: string;
+  /** "HH:MM" */
+  time: string;
+  /** Dias da semana, segunda = 0 (ex.: "01234"). */
+  days: string;
+  speak: boolean;
+  enabled: boolean;
+  workspace: string;
+  chat: string | null;
+  next_run: string | null;
+  last_run: string;
+  last_status: "done" | "retry" | "error" | null;
+  last_detail: string | null;
+}
+
+export type RoutineDraft = Pick<Routine, "title" | "prompt" | "time" | "days" | "speak">;
 
 export interface ChatFile {
   id: string;
@@ -129,6 +179,7 @@ export interface ChatResponse {
   text: string;
   pending_action_id: string | null;
   links: string[];
+  stopped?: boolean;
 }
 
 export interface Preferences {
@@ -144,6 +195,8 @@ export interface PendingAction {
   status: string;
   created_at: string;
   result: Record<string, unknown> | null;
+  /** Conversa que pediu; "main" = a contínua. */
+  conversation?: string;
 }
 
 export interface Reminder {
@@ -242,21 +295,86 @@ const enc = encodeURIComponent;
 
 export const getState = () => request<AppState>("/api/state");
 
-export const getMessages = (limit = 120, workspace?: string) =>
-  request<StoredMessage[]>(`/api/messages?limit=${limit}${workspace ? `&workspace=${enc(workspace)}` : ""}`);
+export const getMessages = (limit = 120, workspace?: string, conversation?: string) =>
+  request<StoredMessage[]>(
+    `/api/messages?limit=${limit}${conversation ? `&conversation=${enc(conversation)}` : workspace ? `&workspace=${enc(workspace)}` : ""}`,
+  );
+
+export const getConversations = (workspace?: string) =>
+  request<ConversationRow[]>(`/api/conversations${workspace ? `?workspace=${enc(workspace)}` : ""}`);
+export const createConversation = () => request<ConversationRow>("/api/conversations", "POST");
+export const renameConversation = (id: string, title: string) =>
+  request<ConversationRow>(`/api/conversations/${enc(id)}`, "PATCH", { title });
+export const deleteConversation = (id: string) => request<{ deleted: boolean }>(`/api/conversations/${enc(id)}`, "DELETE");
+export const searchConversations = (q: string) => request<SearchHit[]>(`/api/conversations/search?q=${enc(q)}`);
+/** Link de download da conversa em Markdown. */
+export const conversationExportUrl = (id: string) => `/api/conversations/${enc(id)}/export.md`;
+
+export const getRoutines = () => request<Routine[]>("/api/routines");
+export const createRoutine = (body: RoutineDraft) => request<Routine>("/api/routines", "POST", body);
+export const updateRoutine = (id: number, body: Partial<RoutineDraft & { enabled: boolean }>) =>
+  request<Routine>(`/api/routines/${id}`, "PATCH", body);
+export const deleteRoutine = (id: number) => request<{ deleted: boolean }>(`/api/routines/${id}`, "DELETE");
+export const runRoutine = (id: number) => request<{ accepted: boolean }>(`/api/routines/${id}/run`, "POST");
 
 export const getWorkspaces = () => request<WorkspacesResponse>("/api/workspaces");
 
 export const activateWorkspace = (id: string) =>
   request<{ active: string; name: string }>(`/api/workspaces/${enc(id)}/activate`, "POST");
 
-export const sendChat = ({ text, think, speak, images, files }: ChatRequest) => {
-  const body: Record<string, unknown> = { text, think: think ?? null };
+type ChatEvent =
+  | { type: "start"; run_id: string }
+  | { type: "reset" | "delta"; text: string }
+  | { type: "error"; detail: string }
+  | ({ type: "done" } & ChatResponse);
+
+/** Lê um JSON por linha, mesmo que a rede parta a linha no meio. */
+async function* jsonLines(body: ReadableStream<Uint8Array>): AsyncGenerator<ChatEvent> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    rest += decoder.decode(value, { stream: !done });
+    const lines = rest.split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) if (line.trim()) yield JSON.parse(line) as ChatEvent;
+    if (done) return;
+  }
+}
+
+export async function sendChat(
+  { text, think, speak, images, files, conversation, replaceId }: ChatRequest,
+  handlers: ChatHandlers = {},
+): Promise<ChatResponse> {
+  const body: Record<string, unknown> = { text, think: think ?? null, stream: true };
   if (speak !== undefined) body.speak = speak;
   if (images?.length) body.images = images;
   if (files?.length) body.files = files;
-  return request<ChatResponse>("/api/chat", "POST", body);
-};
+  if (conversation) body.conversation = conversation;
+  if (replaceId !== undefined) body.replace_id = replaceId;
+  const response = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await failure(response);
+  if (!response.body) throw new ApiError(0, "O navegador não recebeu a resposta.");
+  let written = "";
+  for await (const event of jsonLines(response.body)) {
+    if (event.type === "start") handlers.onStart?.(event.run_id);
+    else if (event.type === "error") throw new ApiError(500, event.detail);
+    else if (event.type === "done") return event;
+    else {
+      written = event.type === "reset" ? "" : written + event.text;
+      handlers.onText?.(written);
+    }
+  }
+  throw new ApiError(0, "A conexão com o NICKEL caiu no meio da resposta.");
+}
+
+/** Interrompe a resposta; o que já foi escrito fica na conversa. */
+export const stopChat = (runId: string) => request<{ stopped: boolean }>("/api/chat/stop", "POST", { run_id: runId });
 
 /** O corpo é o próprio arquivo; o nome vai no cabeçalho, que só aceita ASCII. */
 export async function uploadFile(file: File): Promise<ChatFile> {

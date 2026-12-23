@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Route, Routes } from "react-router";
 import { beforeEach, expect, test, vi } from "vitest";
 import { StatusLine } from "@/components/chat/status-line";
 import { applyEvent, initialState, type AuditEvent, type MonitorState } from "@/lib/monitor-core";
@@ -22,6 +23,9 @@ vi.mock("@/lib/api", async () => {
     ApiError: actual.ApiError,
     getState: vi.fn(),
     getMessages: vi.fn(),
+    getConversations: vi.fn(),
+    createConversation: vi.fn(),
+    stopChat: vi.fn(),
     getWorkspaces: vi.fn(),
     getPending: vi.fn(),
     getPreferences: vi.fn(),
@@ -63,6 +67,8 @@ beforeEach(() => {
   mocks.events.connected = true;
   vi.mocked(api.getState).mockResolvedValue(withVoice());
   vi.mocked(api.getMessages).mockResolvedValue([]);
+  vi.mocked(api.getConversations).mockResolvedValue([]);
+  vi.mocked(api.sendChat).mockReset();
   vi.mocked(api.getWorkspaces).mockResolvedValue({
     active: "geral",
     items: [{ id: "geral", name: "Geral", description: "", aliases: [], backend: null, tools: null, notes_dir: null }],
@@ -91,7 +97,7 @@ test("envio chama sendChat com o 'Pensar' do toggle e mostra a mensagem na hora"
   typeAndSend("lembra de beber água");
   expect(screen.getByText("lembra de beber água")).toBeInTheDocument();
   await waitFor(() =>
-    expect(api.sendChat).toHaveBeenCalledWith({ text: "lembra de beber água", think: true, speak: false }),
+    expect(api.sendChat).toHaveBeenCalledWith({ text: "lembra de beber água", think: true, speak: false }, expect.anything()),
   );
   expect(await screen.findByText("Feito.")).toBeInTheDocument();
   expect(localStorage.getItem("nickel.think")).toBe("1");
@@ -243,7 +249,7 @@ test("rascunho vindo do Início é enviado uma vez, com o 'Pensar' atual, e o es
   localStorage.setItem("nickel.think", "1");
   renderWithProviders(<Conversa />, { pathname: "/conversa", state: { draft: "que horas são?" } });
   await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1));
-  expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ text: "que horas são?", think: true }));
+  expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ text: "que horas são?", think: true }), expect.anything());
   await screen.findByText("Feito.");
   expect(api.sendChat).toHaveBeenCalledTimes(1);
 });
@@ -361,4 +367,114 @@ test("linha de status avisa quando o pedido está na fila", () => {
   mocks.events.state = { ...initialState(), phase: "thinking", queued: { r2: "ui" } };
   renderWithProviders(<StatusLine state={mocks.events.state} connected sending />);
   expect(screen.getByRole("status")).toHaveTextContent("Na fila: terminando outro pedido");
+});
+
+const message = (id: number, role: string, content: string, over: Partial<api.StoredMessage> = {}): api.StoredMessage => ({
+  id, role, content, channel: "ui", created_at: "2026-12-23T18:00:00+00:00", attachments: [], ...over,
+});
+const chatRoute = (path: string) =>
+  renderWithProviders(
+    <Routes>
+      <Route path="/conversa" element={<Conversa />} />
+      <Route path="/conversa/:chat" element={<Conversa />} />
+    </Routes>,
+    path,
+  );
+
+test("a resposta aparece enquanto é escrita e Parar interrompe", async () => {
+  let finish!: (value: api.ChatResponse) => void;
+  vi.mocked(api.sendChat).mockImplementation((_request, handlers) => {
+    handlers?.onStart?.("r9");
+    handlers?.onText?.("Era uma vez");
+    return new Promise((resolve) => (finish = resolve));
+  });
+  vi.mocked(api.stopChat).mockResolvedValue({ stopped: true });
+  chatRoute("/conversa");
+  await screen.findByText(/Geral/);
+  typeAndSend("conte uma história");
+  expect(await screen.findByText("Era uma vez")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Parar" }));
+  expect(api.stopChat).toHaveBeenCalledWith("r9");
+  expect(screen.getByRole("button", { name: "Parar" })).toBeDisabled();
+  finish({ text: "Era uma vez (interrompido)", pending_action_id: null, links: [], stopped: true });
+  expect(await screen.findByText("Era uma vez (interrompido)")).toBeInTheDocument();
+  expect(screen.queryByText("Era uma vez")).toBeNull();
+  expect(screen.getByRole("button", { name: "Enviar" })).toBeInTheDocument();
+});
+
+test("conversa nova só é criada no primeiro envio, que segue para ela", async () => {
+  const row = { id: "c-1", workspace: "geral", title: "", created_at: "", updated_at: "" };
+  vi.mocked(api.createConversation).mockResolvedValue(row);
+  chatRoute("/conversa/nova");
+  expect(await screen.findByText(/Nova conversa/)).toBeInTheDocument();
+  expect(api.getMessages).not.toHaveBeenCalled();
+  expect(api.createConversation).not.toHaveBeenCalled();
+  typeAndSend("planejar viagem");
+  await waitFor(() =>
+    expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ text: "planejar viagem", conversation: "c-1" }), expect.anything()),
+  );
+  expect(api.sendChat).toHaveBeenCalledTimes(1);
+  expect(api.getMessages).toHaveBeenCalledWith(120, undefined, "c-1");
+});
+
+test("Repetir refaz a última pergunta e tira a resposta antiga da tela", async () => {
+  vi.mocked(api.getMessages).mockResolvedValue([message(1, "user", "oi"), message(2, "assistant", "resposta velha")]);
+  vi.mocked(api.sendChat).mockImplementation((_request, handlers) => {
+    handlers?.onText?.("resposta nova");
+    return new Promise(() => undefined);
+  });
+  chatRoute("/conversa");
+  fireEvent.click(await screen.findByRole("button", { name: "Repetir" }));
+  expect(await screen.findByText("resposta nova")).toBeInTheDocument();
+  expect(screen.queryByText("resposta velha")).toBeNull();
+  expect(screen.getAllByText("oi")).toHaveLength(1);
+  expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ text: "", replaceId: 1 }), expect.anything());
+});
+
+test("Repetir avisa quando a resposta executou uma ação, mas não por leituras", async () => {
+  const items = [{ name: "notes_search", ok: true }, { name: "reminder_create", ok: true }];
+  vi.mocked(api.getMessages).mockResolvedValue([
+    message(1, "user", "me lembra"),
+    message(2, "assistant", "Criado.", { attachments: [{ type: "tools", items }] }),
+  ]);
+  chatRoute("/conversa");
+  fireEvent.click(await screen.findByRole("button", { name: "Repetir" }));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveTextContent("reminder_create");
+  expect(dialog).not.toHaveTextContent("notes_search");
+  expect(api.sendChat).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Repetir" }));
+  await waitFor(() => expect(api.sendChat).toHaveBeenCalled());
+});
+
+test("Editar devolve a última pergunta à caixa e envia no lugar dela", async () => {
+  vi.mocked(api.getMessages).mockResolvedValue([
+    message(1, "user", "primeira"), message(2, "assistant", "a"), message(3, "user", "segunda"), message(4, "assistant", "b"),
+  ]);
+  vi.mocked(api.sendChat).mockResolvedValue({ text: "c", pending_action_id: null, links: [] });
+  chatRoute("/conversa");
+  fireEvent.click(await screen.findByRole("button", { name: "Editar" }));
+  expect(screen.getByLabelText("Mensagem para o NICKEL")).toHaveValue("segunda");
+  typeAndSend("segunda, corrigida");
+  await waitFor(() =>
+    expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ text: "segunda, corrigida", replaceId: 3 }), expect.anything()),
+  );
+});
+
+test("turno e confirmação de outra conversa não aparecem nesta", async () => {
+  const start: AuditEvent = {
+    id: 1, at: new Date().toISOString(), kind: "turn", name: "ui", status: "start", run_id: "r1", duration_ms: null, detail: { chat: "c-2" },
+  };
+  const tool: AuditEvent = { ...start, id: 2, kind: "tool", name: "web_search", detail: { arguments: {} } };
+  mocks.events.state = applyEvent(applyEvent(initialState(), start), tool);
+  vi.mocked(api.getPending).mockResolvedValue([{ ...pendingAction, conversation: "c-2" }]);
+  const { unmount } = chatRoute("/conversa/c-1");
+  await screen.findByText(/Geral/);
+  await waitFor(() => expect(api.getPending).toHaveBeenCalled());
+  expect(screen.queryByText(/web_search/)).toBeNull();
+  expect(screen.queryByText(/criar lembrete/)).toBeNull();
+  unmount();
+  chatRoute("/conversa/c-2");
+  expect(await screen.findByText(/criar lembrete/)).toBeInTheDocument();
+  expect(screen.getAllByText(/web_search/).length).toBeGreaterThan(0);
 });

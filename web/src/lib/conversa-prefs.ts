@@ -1,6 +1,22 @@
+import type { DraftFile } from "@/hooks/use-file-draft";
+import type { DraftImage } from "@/lib/images";
+
 // Compartilhado entre Início e Conversa (fora da rota, para a Conversa carregar sob demanda).
 
 export const MESSAGES_KEY = ["messages"] as const;
+
+/** Endereço da conversa ainda sem mensagens: ela só é criada no primeiro envio. */
+export const NEW_CHAT = "nova";
+export const chatPath = (id: string | null) => (id ? `/conversa/${id}` : "/conversa");
+
+export interface Draft {
+  text: string;
+  images: DraftImage[];
+  files: DraftFile[];
+}
+
+/** Primeira mensagem de uma conversa nova, levada da tela "nova" para a tela da conversa criada. */
+export const handoff: { draft: Draft | null } = { draft: null };
 
 // "Pensar" tem três estados, como na interface antiga: true/false depois que o usuário mexe;
 // null enquanto não mexe, e aí o servidor decide (workspace ativo ou LLM_THINK).

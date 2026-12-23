@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BrainIcon, MicIcon, PaperclipIcon, Volume2Icon } from "lucide-react";
-import { useLocation, useNavigate } from "react-router";
+import { BrainIcon, MicIcon, PaperclipIcon, SearchIcon, SquareIcon, SquarePenIcon, Volume2Icon } from "lucide-react";
+import { useLocation, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import {
   Conversation,
@@ -19,6 +19,7 @@ import {
   PromptInputTools,
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input";
+import { openChatSearch } from "@/components/chat-search";
 import { ChatMessage, NO_FILE_TEXT, NO_IMAGE_TEXT, VOICE_OFF_TITLE } from "@/components/chat/chat-message";
 import { FileDraft } from "@/components/chat/file-chips";
 import { ImageDraft } from "@/components/chat/image-draft";
@@ -27,6 +28,17 @@ import { StatusLine, useNow } from "@/components/chat/status-line";
 import { TurnActivity } from "@/components/chat/turn-activity";
 import { VoiceBar } from "@/components/chat/voice-bar";
 import { Orb } from "@/components/orb";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { Toggle } from "@/components/ui/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { APP_STATE_KEY, useAppState } from "@/hooks/use-app-state";
@@ -34,19 +46,22 @@ import { useEvents } from "@/hooks/use-events";
 import { useFileDraft, type DraftFile } from "@/hooks/use-file-draft";
 import { useImageDraft } from "@/hooks/use-image-draft";
 import { useResolvePending } from "@/hooks/use-resolve-pending";
-import { PENDING_KEY, usePending, useWorkspaces } from "@/hooks/use-shell-data";
+import { CONVERSATIONS_KEY, PENDING_KEY, useConversations, usePending, useWorkspaces } from "@/hooks/use-shell-data";
 import {
+  createConversation,
   getMessages,
   getPreferences,
   sendChat,
   setPreferences,
+  stopChat,
   toggleVoice,
   ttsSpeak,
   ttsStop,
+  type StoredMessage,
 } from "@/lib/api";
 import { activityPlacement, lastServerId, pendingLocals, turnAnchor, turnView, type LocalMessage } from "@/lib/chat-turn";
 import { chatStatus, type AuditEvent } from "@/lib/monitor-core";
-import { MESSAGES_KEY, readThink, writeThink } from "@/lib/conversa-prefs";
+import { MESSAGES_KEY, NEW_CHAT, chatPath, handoff, readThink, writeThink } from "@/lib/conversa-prefs";
 import { FILE_EXTENSIONS, documentFiles } from "@/lib/files";
 import { imageFiles, type DraftImage } from "@/lib/images";
 import { cn } from "@/lib/utils";
@@ -55,6 +70,16 @@ export const PREFERENCES_KEY = ["preferences"] as const;
 
 const TOGGLE_PILL =
   "h-auto min-h-11 gap-1.5 rounded-full border border-input px-3.5 text-[12.5px] text-muted-foreground hover:bg-muted hover:text-foreground md:min-h-9 data-[state=on]:border-[#2e3a47] data-[state=on]:bg-accent data-[state=on]:text-accent-foreground";
+
+/** Ferramentas que só leem: repetir a pergunta não faz nada duas vezes. */
+const READ_ONLY = /_(?:search|read|list)$/;
+
+/** Ações que a última resposta executou e que "Repetir" poderia executar de novo. */
+function actionsOf(message: StoredMessage | undefined): string[] {
+  return (message?.attachments ?? []).flatMap((item) =>
+    item.type === "tools" ? item.items.filter((tool) => tool.ok && !READ_ONLY.test(tool.name)).map((tool) => tool.name) : [],
+  );
+}
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -73,6 +98,7 @@ function useChatInvalidation() {
     }
     if (fresh.some((e) => e.kind === "confirmation" || (e.kind === "turn" && (e.status === "done" || e.status === "error")))) {
       void queryClient.invalidateQueries({ queryKey: MESSAGES_KEY });
+      void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
     }
   }, [state.lastId, state.timeline, queryClient]);
 }
@@ -86,7 +112,14 @@ function ErrorCard({ title, message }: { title: string; message: string }) {
   );
 }
 
+/** Cada conversa é uma tela nova: rascunho, erro e resposta em curso não passam de uma para a outra. */
 export default function Conversa() {
+  const { chat } = useParams();
+  return <Chat key={chat ?? ""} chat={chat ?? null} />;
+}
+
+function Chat({ chat }: { chat: string | null }) {
+  const isNew = chat === NEW_CHAT;
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
@@ -98,16 +131,25 @@ export default function Conversa() {
 
   const workspaceId = appState?.workspace ?? workspaces?.active ?? "";
   const messages = useQuery({
-    queryKey: [...MESSAGES_KEY, workspaceId],
-    queryFn: () => getMessages(120, workspaceId || undefined),
+    queryKey: chat ? [...MESSAGES_KEY, "chat", chat] : [...MESSAGES_KEY, workspaceId],
+    queryFn: () => (chat ? getMessages(120, undefined, chat) : getMessages(120, workspaceId || undefined)),
     placeholderData: keepPreviousData,
     refetchInterval: 15_000,
+    enabled: !isNew,
   });
   const preferences = useQuery({ queryKey: PREFERENCES_KEY, queryFn: getPreferences });
 
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
+  const [live, setLive] = useState<string | null>(null); // texto da resposta que está sendo escrita
+  const [runId, setRunId] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
+  /** Refazendo: as mensagens a partir desta já saíram da tela. */
+  const [hiddenFrom, setHiddenFrom] = useState<number | null>(null);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [confirmRetry, setConfirmRetry] = useState<{ id: number; actions: string[] } | null>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
   const [locals, setLocals] = useState<LocalMessage[]>([]);
   const photos = useImageDraft();
   const documents = useFileDraft();
@@ -125,9 +167,20 @@ export default function Conversa() {
 
   const status = chatStatus(state, 0);
   const now = useNow(status.active);
-  const turn = useMemo(() => turnView(state, now), [state, now]);
+  const turn = useMemo(() => {
+    const view = turnView(state, now);
+    return view && view.chat === chat ? view : null; // um turno de outra conversa não aparece nesta
+  }, [state, now, chat]);
 
-  const server = useMemo(() => messages.data ?? [], [messages.data]);
+  const { data: conversations } = useConversations(workspaceId || undefined);
+  const title = isNew ? "Nova conversa" : conversations?.find((row) => row.id === chat)?.title;
+
+  const server = useMemo(
+    () => (messages.data ?? []).filter((m) => hiddenFrom === null || m.id < hiddenFrom),
+    [messages.data, hiddenFrom],
+  );
+  const lastUser = [...server].reverse().find((m) => m.role === "user" && m.channel !== "rotina");
+  const lastReply = server.at(-1)?.role === "assistant" ? server.at(-1) : undefined;
   const unsynced = useMemo(() => pendingLocals(server, locals), [server, locals]);
   const anchor = turnAnchor(server, turn);
 
@@ -178,27 +231,31 @@ export default function Conversa() {
     void documents.add(list);
   };
 
-  const handleSubmit = async ({ text: raw }: PromptInputMessage) => {
-    const value = (raw ?? text).trim();
-    const images = photos.images;
-    const files = documents.files;
-    if ((!value && !images.length && !files.length) || sending || documents.busy) return;
+  /** Envia a mensagem e mostra a resposta conforme o modelo escreve. `replaceId` refaz uma mensagem antiga. */
+  const send = async (value: string, images: DraftImage[], files: DraftFile[], replaceId?: number) => {
     setError(null);
     setSending(true);
-    setText("");
-    photos.set([]);
-    documents.set([]);
-    const mine = addLocal("user", value || (images.length ? NO_IMAGE_TEXT : NO_FILE_TEXT), images, files);
+    const original = replaceId === undefined ? undefined : messages.data?.find((m) => m.id === replaceId);
+    if (replaceId !== undefined) setHiddenFrom(replaceId);
+    const mine = addLocal("user", value || original?.content || (images.length ? NO_IMAGE_TEXT : NO_FILE_TEXT), images, files);
+    if (original) setLocals((prev) => prev.map((m) => (m.key === mine.key ? { ...m, attachments: original.attachments } : m)));
     try {
-      const reply = await sendChat({
-        text: value,
-        think: thinkChoice,
-        speak: preferences.data?.speak,
-        ...(images.length ? { images: images.map((image) => image.url) } : {}),
-        ...(files.length ? { files: files.flatMap((item) => item.file?.id ?? []) } : {}),
-      });
+      const reply = await sendChat(
+        {
+          text: value,
+          think: thinkChoice,
+          speak: preferences.data?.speak,
+          ...(images.length ? { images: images.map((image) => image.url) } : {}),
+          ...(files.length ? { files: files.flatMap((item) => item.file?.id ?? []) } : {}),
+          ...(chat ? { conversation: chat } : {}),
+          ...(replaceId === undefined ? {} : { replaceId }),
+        },
+        { onStart: setRunId, onText: setLive },
+      );
       if (reply.text.trim()) addLocal("assistant", reply.text);
+      setLive(null);
       void queryClient.invalidateQueries({ queryKey: APP_STATE_KEY });
+      void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
       // O servidor grava a mensagem (às vezes sem o comando de área): com o histórico novo, a otimista sai.
       if (await syncMessages()) setLocals((prev) => prev.filter((m) => m.key !== mine.key));
     } catch (err) {
@@ -210,8 +267,67 @@ export default function Conversa() {
       void syncMessages();
     } finally {
       setSending(false);
+      setLive(null);
+      setRunId(null);
+      setStopping(false);
+      setHiddenFrom(null);
     }
   };
+
+  const handleSubmit = async ({ text: raw }: PromptInputMessage) => {
+    const value = (raw ?? text).trim();
+    const images = photos.images;
+    const files = documents.files;
+    if ((!value && !images.length && !files.length) || sending || documents.busy) return;
+    if (isNew) {
+      setSending(true);
+      try {
+        const created = await createConversation();
+        handoff.draft = { text: value, images, files };
+        navigate(chatPath(created.id), { replace: true });
+      } catch (err) {
+        setSending(false);
+        setError({ title: "Falha ao criar a conversa", message: errorText(err) });
+      }
+      return;
+    }
+    const replaceId = editing ?? undefined;
+    setText("");
+    photos.set([]);
+    documents.set([]);
+    setEditing(null);
+    await send(value, images, files, replaceId);
+  };
+
+  const stop = () => {
+    if (!runId) return;
+    setStopping(true);
+    stopChat(runId).catch((err) => {
+      setStopping(false);
+      toast.error(`Falha ao parar: ${errorText(err)}`);
+    });
+  };
+
+  const retry = (id: number) => {
+    const actions = actionsOf(lastReply);
+    if (actions.length) setConfirmRetry({ id, actions });
+    else void send("", [], [], id);
+  };
+
+  const edit = (message: StoredMessage) => {
+    setEditing(message.id);
+    setText(message.content === NO_IMAGE_TEXT || message.content === NO_FILE_TEXT ? "" : message.content);
+    textarea.current?.focus();
+  };
+
+  // Primeira mensagem de uma conversa recém-criada (vem da tela "Nova conversa").
+  useEffect(() => {
+    if (!handoff.draft || !chat || isNew || preferences.isPending) return;
+    const first = handoff.draft;
+    handoff.draft = null;
+    void send(first.text, first.images, first.files);
+    // `send` muda a cada render; zerar o handoff garante o envio único.
+  }, [chat, preferences.isPending]);
 
   // Rascunho vindo do Início: envia uma vez e limpa o estado da rota, para um reload não reenviar.
   const draftSent = useRef(false);
@@ -254,7 +370,7 @@ export default function Conversa() {
 
   const placement = activityPlacement(turn, anchor);
   const activity = turn && placement !== "none" ? <TurnActivity key={turn.runId} reasoning={turn.reasoning} tools={turn.tools} /> : null;
-  const empty = !server.length && !unsynced.length && !messages.isPending && !messages.isError;
+  const empty = !server.length && !unsynced.length && (isNew || (!messages.isPending && !messages.isError));
   const speaking = state.phase === "speaking";
 
   return (
@@ -262,9 +378,30 @@ export default function Conversa() {
       <header className="flex flex-wrap items-center gap-3 border-b border-border-soft px-4 py-3 md:px-6">
         <Orb size={44} phase={state.phase} />
         <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">
-          NICKEL <span className="font-normal text-muted-foreground">· {workspaceName}</span>
+          {title ? title : "NICKEL"} <span className="font-normal text-muted-foreground">· {workspaceName}</span>
         </h1>
         <div className="flex items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-11 text-muted-foreground md:size-9"
+            aria-label="Buscar nas conversas"
+            title="Buscar nas conversas (Ctrl+K)"
+            onClick={openChatSearch}
+          >
+            <SearchIcon aria-hidden="true" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-11 text-muted-foreground md:size-9"
+            aria-label="Nova conversa"
+            title="Nova conversa"
+            disabled={isNew}
+            onClick={() => navigate(chatPath(NEW_CHAT))}
+          >
+            <SquarePenIcon aria-hidden="true" />
+          </Button>
           <Toggle
             pressed={think}
             onPressedChange={(value) => {
@@ -310,6 +447,8 @@ export default function Conversa() {
                 voiceOn={voiceOn}
                 onListen={listen}
                 onCopy={copy}
+                onRetry={!sending && lastUser && message === lastReply ? () => retry(lastUser.id) : undefined}
+                onEdit={!sending && message === lastUser ? () => edit(message) : undefined}
               />
             </div>
           ))}
@@ -319,12 +458,13 @@ export default function Conversa() {
               <ChatMessage key={m.key} message={{ ...m, channel: "ui" }} />
             ))}
           {placement === "bottom" ? activity : null}
+          {live?.trim() ? <ChatMessage message={{ role: "assistant", content: live, created_at: "" }} /> : null}
           {unsynced
             .filter((m) => m.role === "assistant")
             .map((m) => (
               <ChatMessage key={m.key} message={{ ...m, channel: "ui" }} voiceOn={voiceOn} onListen={listen} onCopy={copy} />
             ))}
-          {(pending ?? []).map((action) => (
+          {(pending ?? []).filter((action) => (action.conversation ?? "main") === (chat ?? "main")).map((action) => (
             <ConfirmationCard
               key={action.id}
               action={action}
@@ -341,6 +481,21 @@ export default function Conversa() {
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pb-4 md:px-6">
         {speaking ? <VoiceBar onStop={stopSpeech} /> : null}
         <StatusLine state={state} connected={connected} sending={sending} />
+        {editing !== null ? (
+          <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5 text-[12.5px] text-muted-foreground">
+            <span className="min-w-0 flex-1">Editando a última pergunta. A resposta anterior sai da conversa.</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setEditing(null);
+                setText("");
+              }}
+            >
+              Cancelar
+            </Button>
+          </div>
+        ) : null}
         <PromptInput
           onSubmit={handleSubmit}
           onDragOver={(e) => {
@@ -356,6 +511,7 @@ export default function Conversa() {
           <FileDraft files={documents.files} onRemove={documents.remove} />
           <PromptInputBody>
             <PromptInputTextarea
+              ref={textarea}
               aria-label="Mensagem para o NICKEL"
               value={text}
               onChange={(e) => setText(e.currentTarget.value)}
@@ -419,14 +575,49 @@ export default function Conversa() {
                 </TooltipContent>
               </Tooltip>
             </PromptInputTools>
-            <PromptInputSubmit
-              status={sending ? "submitted" : undefined}
-              disabled={sending || documents.busy || (!text.trim() && !photos.images.length && !documents.files.length)}
-              className="size-11 rounded-full"
-            />
+            {sending ? (
+              <PromptInputButton
+                aria-label="Parar"
+                title="Parar a resposta"
+                disabled={!runId || stopping}
+                onClick={stop}
+                variant="default"
+                className="size-11 rounded-full"
+              >
+                <SquareIcon className="size-4" aria-hidden="true" />
+              </PromptInputButton>
+            ) : (
+              <PromptInputSubmit
+                disabled={documents.busy || (!text.trim() && !photos.images.length && !documents.files.length)}
+                className="size-11 rounded-full"
+              />
+            )}
           </PromptInputFooter>
         </PromptInput>
       </div>
+
+      <AlertDialog open={confirmRetry !== null} onOpenChange={(open) => !open && setConfirmRetry(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Repetir esta resposta?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Ela executou {confirmRetry?.actions.join(", ")}. Repetir não desfaz isso e pode executar de novo.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const id = confirmRetry?.id;
+                setConfirmRetry(null);
+                if (id !== undefined) void send("", [], [], id);
+              }}
+            >
+              Repetir
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }

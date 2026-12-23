@@ -11,6 +11,7 @@ vi.mock("@/lib/api", () => ({
   getMissedReminders: vi.fn(),
   getPending: vi.fn(),
   getWorkspaces: vi.fn(),
+  getConversations: vi.fn(async () => []),
   activateWorkspace: vi.fn(),
   getSystemMemory: vi.fn(),
 }));

@@ -1,1 +1,0 @@
-import{Gt as e,Nt as t,Ut as n}from"./index-BHf--OEd.js";e();var r=n();function i({className:e,...n}){return(0,r.jsx)(`div`,{"data-slot":`card`,className:t(`flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm`,e),...n})}export{i as t};

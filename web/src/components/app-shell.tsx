@@ -4,13 +4,14 @@ import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sideb
 import { AppSidebar } from "@/components/app-sidebar";
 import { PanelLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ChatSearch } from "@/components/chat-search";
 import { ResourceButton, ResourceCapsule } from "@/components/resource-capsule";
 import { useAppStateSync } from "@/hooks/use-app-state";
 import { useEventToasts } from "@/hooks/use-event-toasts";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 const STORAGE_KEY = "nickel.sidebar.open";
-const CAPSULE_ROUTES = new Set(["/", "/conversa"]);
+const hasCapsule = (pathname: string) => pathname === "/" || pathname === "/conversa" || pathname.startsWith("/conversa/");
 
 function readOpen(): boolean {
   try {
@@ -40,7 +41,7 @@ export function AppShell() {
   const isMobile = useIsMobile();
   useAppStateSync();
   useEventToasts();
-  const withCapsule = CAPSULE_ROUTES.has(pathname);
+  const withCapsule = hasCapsule(pathname);
 
   return (
     <SidebarProvider
@@ -56,6 +57,7 @@ export function AppShell() {
       style={{ "--sidebar-width": "236px", "--sidebar-width-icon": "68px" } as React.CSSProperties}
     >
       <AppSidebar />
+      <ChatSearch />
       <SidebarInset className="relative min-w-0">
         {isMobile ? <MobileHeader withResources={withCapsule} /> : null}
         <Outlet />

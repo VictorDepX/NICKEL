@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CopyIcon, Volume2Icon } from "lucide-react";
+import { CopyIcon, PencilIcon, RefreshCwIcon, Volume2Icon } from "lucide-react";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { SentFile, type SentFileData } from "@/components/chat/file-chips";
 import type { MessageAttachment } from "@/lib/api";
@@ -7,7 +7,7 @@ import { messageTime } from "@/lib/chat-turn";
 import { formatDuration, num } from "@/lib/monitor-core";
 import { cn } from "@/lib/utils";
 
-const CHANNELS: Record<string, string> = { whatsapp: "whatsapp", voice: "voz", ui: "ui", lembrete: "lembrete" };
+const CHANNELS: Record<string, string> = { whatsapp: "whatsapp", voice: "voz", ui: "ui", lembrete: "lembrete", rotina: "rotina" };
 export const VOICE_OFF_TITLE = "Voz desligada: configure TTS_PROVIDER (edge, VoiceStudio ou Piper) para ouvir as respostas.";
 
 export interface ChatMessageData {
@@ -26,12 +26,17 @@ interface ChatMessageProps {
   voiceOn?: boolean;
   onListen?: (text: string) => void;
   onCopy?: (text: string) => void;
+  /** Só na última resposta: gera outra para a mesma pergunta. */
+  onRetry?: () => void;
+  /** Só na última pergunta: volta com o texto para a caixa. */
+  onEdit?: () => void;
   /** O turno atual já mostra os blocos de ferramenta desta resposta. */
   hideTools?: boolean;
   /** Há vault: arquivos enviados ganham "Salvar no vault". */
   canSaveFiles?: boolean;
 }
 
+const ACTION = "h-11 min-w-11 w-auto gap-1 px-2 text-xs md:h-8 md:min-w-0 text-muted-foreground";
 const URL_RE = /(https?:\/\/[^\s<]+)/g;
 
 function Linkified({ text }: { text: string }) {
@@ -72,7 +77,7 @@ function Photo({ url }: { url: string | undefined }) {
 }
 
 /** Uma mensagem da conversa: usuário em balão à direita; NICKEL sem balão, em markdown, com meta e ações. */
-export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = true, onListen, onCopy, hideTools = false, canSaveFiles = false }: ChatMessageProps) {
+export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = true, onListen, onCopy, onRetry, onEdit, hideTools = false, canSaveFiles = false }: ChatMessageProps) {
   const system = message.channel === "lembrete" || message.role === "system";
   const from = message.role === "user" && !system ? "user" : "assistant";
   const tools = hideTools ? [] : toolItems(message.attachments);
@@ -137,7 +142,7 @@ export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = tr
               tooltip={voiceOn ? "Ouça esta resposta em voz alta" : VOICE_OFF_TITLE}
               disabled={!voiceOn}
               onClick={() => onListen?.(text)}
-              className="h-11 min-w-11 w-auto gap-1 px-2 text-xs md:h-8 md:min-w-0 text-muted-foreground"
+              className={ACTION}
             >
               <Volume2Icon className="size-3.5" aria-hidden="true" />
               <span aria-hidden="true">Ouvir</span>
@@ -146,10 +151,24 @@ export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = tr
               label="Copiar"
               tooltip="Copiar a resposta"
               onClick={() => onCopy?.(text)}
-              className="h-11 min-w-11 w-auto gap-1 px-2 text-xs md:h-8 md:min-w-0 text-muted-foreground"
+              className={ACTION}
             >
               <CopyIcon className="size-3.5" aria-hidden="true" />
               <span aria-hidden="true">Copiar</span>
+            </MessageAction>
+            {onRetry ? (
+              <MessageAction label="Repetir" tooltip="Gerar outra resposta" onClick={onRetry} className={ACTION}>
+                <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                <span aria-hidden="true">Repetir</span>
+              </MessageAction>
+            ) : null}
+          </MessageActions>
+        ) : null}
+        {from === "user" && onEdit ? (
+          <MessageActions className="ml-1">
+            <MessageAction label="Editar" tooltip="Editar e perguntar de novo" onClick={onEdit} className={ACTION}>
+              <PencilIcon className="size-3.5" aria-hidden="true" />
+              <span aria-hidden="true">Editar</span>
             </MessageAction>
           </MessageActions>
         ) : null}

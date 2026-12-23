@@ -25,3 +25,6 @@ if (!("ResizeObserver" in window)) {
   (window as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
 }
+
+// O jsdom não implementa rolagem; o cmdk chama ao marcar um item.
+Element.prototype.scrollIntoView ??= () => undefined;

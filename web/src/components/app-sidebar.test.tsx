@@ -7,6 +7,7 @@ vi.mock("@/lib/api", () => ({
   getState: vi.fn(),
   getReminders: vi.fn(),
   getWorkspaces: vi.fn(),
+  getConversations: vi.fn(async () => []),
   activateWorkspace: vi.fn(),
 }));
 vi.mock("@/hooks/use-events", () => ({

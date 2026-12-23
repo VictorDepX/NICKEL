@@ -1,11 +1,12 @@
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bell, Brain, Home, Activity, MessageSquare, PanelLeft, Plug, type LucideIcon } from "lucide-react";
+import { Bell, Brain, CalendarClock, Home, Activity, MessageSquare, PanelLeft, Plug, type LucideIcon } from "lucide-react";
 import { activateWorkspace } from "@/lib/api";
 import { useAppState } from "@/hooks/use-app-state";
 import { useReminders, useWorkspaces, WORKSPACES_KEY, REMINDERS_KEY } from "@/hooks/use-shell-data";
 import { Button } from "@/components/ui/button";
 import { MODEL_STATE } from "@/components/model-control";
+import { ConversationList } from "@/components/conversation-list";
 import { StatusDot } from "@/components/status-dot";
 import {
   Sidebar,
@@ -30,6 +31,7 @@ interface NavEntry {
 const NAV: NavEntry[] = [
   { to: "/", label: "Início", icon: Home },
   { to: "/conversa", label: "Conversa", icon: MessageSquare },
+  { to: "/rotinas", label: "Rotinas", icon: CalendarClock },
   { to: "/lembretes", label: "Lembretes", icon: Bell },
   { to: "/memoria", label: "Memória", icon: Brain },
   { to: "/monitor", label: "Monitor", icon: Activity },
@@ -59,6 +61,7 @@ function isActive(pathname: string, to: string): boolean {
 
 export function AppSidebar() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const { toggleSidebar, setOpenMobile } = useSidebar();
   const queryClient = useQueryClient();
   const { data: appState } = useAppState();
@@ -128,6 +131,8 @@ export function AppSidebar() {
           })}
         </SidebarMenu>
 
+        <ConversationList workspace={workspaces?.active} />
+
         <SidebarGroup className="mt-5 p-0">
           <SidebarGroupLabel className="h-auto px-3 pb-2 text-[11px] font-normal tracking-[0.12em] text-subtle-foreground uppercase">
             Workspaces
@@ -145,6 +150,7 @@ export function AppSidebar() {
                     disabled={activate.isPending}
                     onClick={() => {
                       if (!active) activate.mutate(ws.id);
+                      if (!active && pathname.startsWith("/conversa/")) navigate("/conversa"); // a aberta é de outra área
                       setOpenMobile(false);
                     }}
                   >
