@@ -88,7 +88,7 @@ def test_only_known_links_are_opened(services):
 def test_search_results_can_be_opened(services, monkeypatch):
     services.web = _client(_html)
     found = [{"title": "Clima", "href": "https://clima.example/palmas", "body": "Máxima de 34"}, {"title": "x", "href": "javascript:1"}]
-    monkeypatch.setattr(services.web, "_search", lambda query, limit, recent: found)
+    monkeypatch.setattr(services.web, "_search", lambda engine, query, limit, recent: found)
     services.llm.queue(call("web_search", query="clima palmas", recent="dia"), call("web_read", url="https://clima.example/palmas"), say("Ok."))
     reply = _turn(services, "vai chover?")
     assert [tool["ok"] for tool in reply.tools] == [True, True]
@@ -98,3 +98,23 @@ def test_search_results_can_be_opened(services, monkeypatch):
 def test_without_the_packages_the_model_does_not_see_the_tools(services):
     names = {tool.name for tool in build_registry().available(services)}
     assert not {"web_search", "web_read"} & names
+
+
+def test_search_skips_engines_that_block_or_return_internal_links(monkeypatch):
+    client, tried = _client(_html), []
+
+    def search(engine, query, limit, recent):
+        tried.append(engine)
+        good = {"title": "Clima", "href": "https://clima.example/", "body": "x"}
+        return {"yahoo": [], "duckduckgo": [{"title": "x", "href": "/go/v1/abc"}], "brave": [good]}[engine]
+
+    monkeypatch.setattr(client, "_search", search)
+    assert [item["url"] for item in run(client.search("clima"))] == ["https://clima.example/"]
+    assert tried == ["yahoo", "duckduckgo", "brave"]
+
+
+def test_an_empty_search_is_reported_as_a_failure(services, monkeypatch):
+    services.web = _client(_html)
+    monkeypatch.setattr(services.web, "_search", lambda *args: [])
+    services.llm.queue(call("web_search", query="clima"), say("Não consegui conferir."))
+    assert _turn(services, "vai chover?").tools[0]["ok"] is False

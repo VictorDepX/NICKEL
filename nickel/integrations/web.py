@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
 import re
 import socket
 from collections import OrderedDict
@@ -17,10 +18,13 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 import httpx
 
+log = logging.getLogger(__name__)
+
 MAX_BYTES = 3 * 1024 * 1024
 MAX_HOPS = 5
 MAX_ALLOWED = 300
 TIMEOUT = 15.0
+ENGINES = ("yahoo", "duckduckgo", "brave", "mojeek", "startpage")
 _AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 _URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 
@@ -93,25 +97,36 @@ class WebClient:
         return clean_url(url) in self._allowed
 
     async def search(self, query: str, *, limit: int = 5, recent: str | None = None) -> list[dict[str, str]]:
-        found = await asyncio.to_thread(self._search, query, limit, recent)
-        results = [
-            {"title": str(item.get("title") or ""), "url": clean_url(str(item["href"])), "text": str(item.get("body") or "")[:400]}
-            for item in found
-            if str(item.get("href") or "").startswith(("http://", "https://"))
-        ][:limit]
-        self.allow([item["url"] for item in results])
-        return results
+        """Tenta um buscador por vez até um trazer links de verdade.
 
-    def _search(self, query: str, limit: int, recent: str | None) -> list[dict[str, Any]]:
+        O modo automático do ddgs sorteia o buscador: medido no PC em 23/12/2026, metade respondia vazio (bloqueio)
+        e um devolvia endereços internos em vez dos sites. "Vazio" e "bloqueado" chegam iguais.
+        """
+        for engine in ENGINES:
+            found = await asyncio.to_thread(self._search, engine, query, limit, recent)
+            results = [
+                {
+                    "title": str(item.get("title") or ""),
+                    "url": clean_url(str(item["href"])),
+                    "text": str(item.get("body") or "")[:400],
+                }
+                for item in found
+                if str(item.get("href") or "").startswith(("http://", "https://"))
+            ][:limit]
+            if results:
+                self.allow([item["url"] for item in results])
+                return results
+        return []
+
+    def _search(self, engine: str, query: str, limit: int, recent: str | None) -> list[dict[str, Any]]:
         from ddgs import DDGS
         from ddgs.exceptions import DDGSException
 
         try:
-            return DDGS(timeout=10).text(query, region=self.region, max_results=limit, timelimit=recent)
+            return DDGS(timeout=8).text(query, region=self.region, max_results=limit, timelimit=recent, backend=engine)
         except DDGSException as exc:
-            if "No results" in str(exc):
-                return []
-            raise WebError(f"a pesquisa falhou ({exc}). Tente de novo em alguns minutos") from exc
+            log.info("pesquisa em %s sem resultado: %s", engine, exc)
+            return []
 
     async def read(self, url: str) -> WebPage:
         current = clean_url(url)

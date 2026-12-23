@@ -42,12 +42,12 @@ def register(registry: ToolRegistry) -> None:
         available=_available,
     )
     async def web_search(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-        try:
-            results = await ctx.services.web.search(args["query"], recent=_RECENT.get(args.get("recent") or ""))
-        except WebError as exc:
-            return ToolResult.fail(f"Não consegui pesquisar: {exc}.")
+        results = await ctx.services.web.search(args["query"], recent=_RECENT.get(args.get("recent") or ""))
         if not results:
-            return ToolResult(True, f"Nenhum resultado para '{args['query']}'.", {"results": []})
+            return ToolResult.fail(
+                f"A pesquisa '{args['query']}' não trouxe nada: os buscadores podem estar bloqueando por alguns minutos. "
+                "Tente outras palavras uma vez; se falhar de novo, diga que não conseguiu conferir na internet."
+            )
         return ToolResult(
             True, f"{len(results)} resultado(s) para '{args['query']}'.", {"results": results}, max_chars=6000
         )
