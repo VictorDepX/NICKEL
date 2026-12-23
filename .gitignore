@@ -11,3 +11,7 @@ whatsapp-bridge/session/
 .superpowers/
 web/node_modules/
 web/dist/
+
+# Cópias do .env (têm segredos) e logs locais
+.env.bak*
+/logs/
