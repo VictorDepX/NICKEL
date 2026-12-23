@@ -56,7 +56,7 @@ def listener(port: int) -> psutil.Process | None:
 
 
 def kill_tree(pid: int, timeout: float = 5.0) -> bool:
-    """Encerra um processo e os filhos. False se ele já não existia."""
+    """Encerra um processo e os filhos. False se ele já não existia ou se continua de pé."""
     try:
         parent = psutil.Process(pid)
         family = [*parent.children(recursive=True), parent]
@@ -67,13 +67,30 @@ def kill_tree(pid: int, timeout: float = 5.0) -> bool:
             process.terminate()
         except psutil.Error:
             pass
-    _gone, alive = psutil.wait_procs(family, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    alive = [process for process in family if not _ended(process, deadline)]
     for process in alive:
         try:
             process.kill()
         except psutil.Error:
             pass
-    return True
+    deadline = time.monotonic() + 2
+    return all(_ended(process, deadline) for process in alive)
+
+
+def _ended(process: psutil.Process, deadline: float) -> bool:
+    """Espera um processo sair, até `deadline`. No Windows, um que está fechando pode negar a espera."""
+    try:
+        process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        return True
+    except psutil.TimeoutExpired:
+        return False
+    except psutil.Error:
+        while process.is_running():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
 
 
 def running_program(names: tuple[str, ...], min_age: float = 5.0) -> str | None:
