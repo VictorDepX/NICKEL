@@ -42,7 +42,7 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 START_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "start-llama.ps1"
-START_TIMEOUT = 240.0  # segundos: a carga leva de 30 s a 2 min
+START_TIMEOUT = 480.0  # segundos: a carga leva de 1 a 2 min; com o disco ocupado por uma cópia grande, já passou de 4
 POLL = 0.5
 RENDER_POLL = 5.0
 CRITICAL_FREE_GB = 1.0  # abaixo disso, nem espera o turno em curso terminar
