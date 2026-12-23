@@ -20,6 +20,7 @@ vi.mock("@/lib/api", async () => {
     getWorkspaces: vi.fn(),
     getPending: vi.fn(),
     getReminders: vi.fn(),
+  getMissedReminders: vi.fn(),
     confirmPending: vi.fn(),
     cancelPending: vi.fn(),
     toggleVoice: vi.fn(),
@@ -59,6 +60,7 @@ beforeEach(() => {
   vi.mocked(api.getMessages).mockResolvedValue([]);
   vi.mocked(api.getWorkspaces).mockResolvedValue({ active: "geral", items: [] });
   vi.mocked(api.getPending).mockResolvedValue([]);
+  vi.mocked(api.getMissedReminders).mockResolvedValue([]);
   vi.mocked(api.getReminders).mockResolvedValue([]);
   vi.mocked(api.confirmPending).mockResolvedValue({ text: "ok" });
   vi.mocked(api.cancelPending).mockResolvedValue({ text: "ok" });

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BrainIcon, MicIcon, Volume2Icon } from "lucide-react";
+import { BrainIcon, ImagePlusIcon, MicIcon, Volume2Icon } from "lucide-react";
 import { useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
 import {
@@ -19,7 +19,8 @@ import {
   PromptInputTools,
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input";
-import { ChatMessage, VOICE_OFF_TITLE } from "@/components/chat/chat-message";
+import { ChatMessage, NO_IMAGE_TEXT, VOICE_OFF_TITLE } from "@/components/chat/chat-message";
+import { ImageDraft } from "@/components/chat/image-draft";
 import { ConfirmationCard } from "@/components/chat/confirmation-card";
 import { StatusLine, useNow } from "@/components/chat/status-line";
 import { TurnActivity } from "@/components/chat/turn-activity";
@@ -29,6 +30,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { APP_STATE_KEY, useAppState } from "@/hooks/use-app-state";
 import { useEvents } from "@/hooks/use-events";
+import { useImageDraft } from "@/hooks/use-image-draft";
 import { useResolvePending } from "@/hooks/use-resolve-pending";
 import { PENDING_KEY, usePending, useWorkspaces } from "@/hooks/use-shell-data";
 import {
@@ -43,6 +45,7 @@ import {
 import { activityPlacement, lastServerId, pendingLocals, turnAnchor, turnView, type LocalMessage } from "@/lib/chat-turn";
 import { chatStatus, type AuditEvent } from "@/lib/monitor-core";
 import { MESSAGES_KEY, readThink, writeThink } from "@/lib/conversa-prefs";
+import { MAX_IMAGES, imageFiles, type DraftImage } from "@/lib/images";
 import { cn } from "@/lib/utils";
 
 export const PREFERENCES_KEY = ["preferences"] as const;
@@ -103,12 +106,15 @@ export default function Conversa() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
   const [locals, setLocals] = useState<LocalMessage[]>([]);
+  const photos = useImageDraft();
+  const fileInput = useRef<HTMLInputElement>(null);
   const [thinkChoice, setThinkChoice] = useState<boolean | null>(readThink);
 
   const think = thinkChoice ?? appState?.think_default ?? false;
   const speak = preferences.data?.speak ?? false;
   const voiceOn = Boolean(appState?.voice?.tts?.provider);
   const micAvailable = appState?.voice?.available === true;
+  const noVision = appState?.llm.runtime?.vision === false;
   const workspaceName = workspaces?.items.find((w) => w.id === workspaceId)?.name ?? (workspaceId || "geral");
 
   const status = chatStatus(state, 0);
@@ -132,12 +138,13 @@ export default function Conversa() {
     },
   });
 
-  const addLocal = (role: LocalMessage["role"], content: string): LocalMessage => {
+  const addLocal = (role: LocalMessage["role"], content: string, images: DraftImage[] = []): LocalMessage => {
     const local: LocalMessage = {
       key: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       role,
       content,
       created_at: new Date().toISOString(),
+      attachments: images.map((image) => ({ type: "image" as const, url: image.url })),
       afterId: lastServerId(messages.data),
     };
     setLocals((prev) => [...prev, local]);
@@ -156,13 +163,15 @@ export default function Conversa() {
 
   const handleSubmit = async ({ text: raw }: PromptInputMessage) => {
     const value = (raw ?? text).trim();
-    if (!value || sending) return;
+    const images = photos.images;
+    if ((!value && !images.length) || sending) return;
     setError(null);
     setSending(true);
     setText("");
-    const mine = addLocal("user", value);
+    photos.set([]);
+    const mine = addLocal("user", value || NO_IMAGE_TEXT, images);
     try {
-      const reply = await sendChat({ text: value, think: thinkChoice, speak: preferences.data?.speak });
+      const reply = await sendChat({ text: value, think: thinkChoice, speak: preferences.data?.speak, ...(images.length ? { images: images.map((image) => image.url) } : {}) });
       if (reply.text.trim()) addLocal("assistant", reply.text);
       void queryClient.invalidateQueries({ queryKey: APP_STATE_KEY });
       // O servidor grava a mensagem (às vezes sem o comando de área): com o histórico novo, a otimista sai.
@@ -170,6 +179,7 @@ export default function Conversa() {
     } catch (err) {
       setLocals((prev) => prev.filter((m) => m.key !== mine.key));
       setText((current) => (current.trim() ? current : value)); // não apaga o que foi digitado durante o envio
+      photos.set((current) => (current.length ? current : images));
       setError({ title: "Falha ao enviar", message: errorText(err) });
       void syncMessages();
     } finally {
@@ -304,12 +314,30 @@ export default function Conversa() {
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pb-4 md:px-6">
         {speaking ? <VoiceBar onStop={stopSpeech} /> : null}
         <StatusLine state={state} connected={connected} sending={sending} />
-        <PromptInput onSubmit={handleSubmit}>
+        <PromptInput
+          onSubmit={handleSubmit}
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer?.types?.includes("Files")) return; // texto solto segue nativo
+            e.preventDefault();
+            if (!noVision) void photos.add(e.dataTransfer.files);
+          }}
+        >
+          <ImageDraft images={photos.images} onRemove={photos.remove} />
           <PromptInputBody>
             <PromptInputTextarea
               aria-label="Mensagem para o NICKEL"
               value={text}
               onChange={(e) => setText(e.currentTarget.value)}
+              onPaste={(e) => {
+                const files = imageFiles(e.clipboardData?.files);
+                // Copiar células do Excel traz texto e uma imagem: nesse caso, o que se quer é o texto.
+                if (!files.length || noVision || e.clipboardData.getData("text/plain")) return;
+                e.preventDefault();
+                void photos.add(files);
+              }}
               className="min-h-12 px-4 text-[15px]"
             />
           </PromptInputBody>
@@ -332,10 +360,40 @@ export default function Conversa() {
                 </TooltipTrigger>
                 <TooltipContent>{micAvailable ? "Falar com o NICKEL" : "Microfone não configurado"}</TooltipContent>
               </Tooltip>
+              <input
+                ref={fileInput}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                aria-label="Escolher fotos"
+                tabIndex={-1}
+                onChange={(e) => {
+                  void photos.add(Array.from(e.currentTarget.files ?? []));
+                  e.currentTarget.value = ""; // permite escolher a mesma foto de novo
+                }}
+              />
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={noVision || photos.full ? 0 : -1} className="inline-flex rounded-full">
+                    <PromptInputButton
+                      aria-label="Anexar foto"
+                      disabled={noVision || photos.full}
+                      onClick={() => fileInput.current?.click()}
+                      className="size-11 rounded-full"
+                    >
+                      <ImagePlusIcon className="size-5" aria-hidden="true" />
+                    </PromptInputButton>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {noVision ? "O modelo está sem visão (LLM_VISION no .env)" : photos.full ? `Até ${MAX_IMAGES} fotos` : "Anexe, cole ou solte uma foto"}
+                </TooltipContent>
+              </Tooltip>
             </PromptInputTools>
             <PromptInputSubmit
               status={sending ? "submitted" : undefined}
-              disabled={sending || !text.trim()}
+              disabled={sending || (!text.trim() && !photos.images.length)}
               className="size-11 rounded-full"
             />
           </PromptInputFooter>

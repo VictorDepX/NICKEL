@@ -11,6 +11,8 @@ from nickel.config import Settings
 
 log = logging.getLogger(__name__)
 
+HOTWORDS = "NICKEL"  # sem a dica, o Whisper escreve "Níquel"
+
 
 class Transcriber(Protocol):
     async def transcribe(self, path: Path) -> str: ...
@@ -40,6 +42,7 @@ class WhisperTranscriber:
             language=self.settings.stt_language or None,
             vad_filter=True,
             beam_size=1,
+            hotwords=HOTWORDS,
         )
         return " ".join(segment.text.strip() for segment in segments).strip()
 

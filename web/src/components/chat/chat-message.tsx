@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { CopyIcon, Volume2Icon } from "lucide-react";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import type { MessageAttachment } from "@/lib/api";
@@ -53,11 +54,17 @@ function toolItems(attachments: MessageAttachment[] | undefined) {
     .flatMap((a) => a.items ?? []);
 }
 
-function mediaLabel(attachments: MessageAttachment[] | undefined): string {
-  return (attachments ?? [])
-    .filter((a) => a.type === "image" || a.type === "audio")
-    .map((a) => (a.type === "image" ? "[imagem]" : "[áudio]"))
-    .join(" ");
+/** Texto que o servidor grava quando a foto vai sozinha: com a foto na tela, ele só repetiria o óbvio. */
+export const NO_IMAGE_TEXT = "(imagem sem legenda)";
+
+function Photo({ url }: { url: string | undefined }) {
+  const [gone, setGone] = useState(!url);
+  if (gone) return <span className="text-xs text-subtle-foreground">[imagem não está mais disponível]</span>;
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer" className="block w-fit overflow-hidden rounded-xl">
+      <img src={url} alt="Foto enviada" onError={() => setGone(true)} className="max-h-64 min-h-16 max-w-full bg-muted object-contain" />
+    </a>
+  );
 }
 
 /** Uma mensagem da conversa: usuário em balão à direita; NICKEL sem balão, em markdown, com meta e ações. */
@@ -65,8 +72,9 @@ export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = tr
   const system = message.channel === "lembrete" || message.role === "system";
   const from = message.role === "user" && !system ? "user" : "assistant";
   const tools = hideTools ? [] : toolItems(message.attachments);
-  const media = mediaLabel(message.attachments);
-  const text = message.content;
+  const photos = (message.attachments ?? []).filter((a) => a.type === "image") as { url?: string }[];
+  const audio = (message.attachments ?? []).some((a) => a.type === "audio");
+  const text = photos.length && message.content === NO_IMAGE_TEXT ? "" : message.content;
   const meta = [
     message.channel ? CHANNELS[message.channel] ?? message.channel : null,
     messageTime(message.created_at),
@@ -77,8 +85,15 @@ export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = tr
   return (
     <Message from={from} data-role={from}>
       <MessageContent className={cn(system && "text-muted-foreground")}>
-        {media ? <span className="text-xs text-subtle-foreground">{media}</span> : null}
-        {from === "assistant" ? <MessageResponse>{text}</MessageResponse> : <Linkified text={text} />}
+        {photos.length ? (
+          <div className="flex flex-wrap gap-2">
+            {photos.map((photo, i) => (
+              <Photo key={photo.url ?? i} url={photo.url} />
+            ))}
+          </div>
+        ) : null}
+        {audio ? <span className="text-xs text-subtle-foreground">[áudio]</span> : null}
+        {from === "assistant" ? <MessageResponse>{text}</MessageResponse> : text ? <Linkified text={text} /> : null}
       </MessageContent>
       {tools.length ? (
         <div className="flex flex-wrap gap-1.5" aria-label="Ferramentas usadas">

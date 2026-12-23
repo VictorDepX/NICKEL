@@ -8,7 +8,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { useAppState } from "@/hooks/use-app-state";
 import { useEvents } from "@/hooks/use-events";
 import { useResolvePending } from "@/hooks/use-resolve-pending";
-import { nextReminder, usePending, useReminders, useWorkspaces } from "@/hooks/use-shell-data";
+import { nextReminder, useMissedReminders, usePending, useReminders, useWorkspaces } from "@/hooks/use-shell-data";
 import { getMessages, toggleVoice, type PendingAction } from "@/lib/api";
 import { chatStatus } from "@/lib/monitor-core";
 import { MESSAGES_KEY, readThink, writeThink } from "@/lib/conversa-prefs";
@@ -60,6 +60,7 @@ const CARD_LINK =
 
 function ReminderCard({ now }: { now: Date }) {
   const { data } = useReminders();
+  const { data: missed } = useMissedReminders();
   const next = nextReminder(data);
   const until = next ? untilText(next.due_at, now) : null;
   return (
@@ -81,9 +82,21 @@ function ReminderCard({ now }: { now: Date }) {
           </Link>
         </>
       )}
+      {missed?.length ? (
+        <Link to="/lembretes" className={cn(CARD_LINK, "text-warning-foreground", next && "mt-auto")}>
+          {missed.length === 1 ? "1 lembrete perdido" : `${missed.length} lembretes perdidos`}
+        </Link>
+      ) : null}
     </section>
   );
 }
+
+/** "ctrl+alt+n" → "Ctrl+Alt+N". */
+export const hotkeyLabel = (combo: string) =>
+  combo
+    .split("+")
+    .map((key) => key.trim().charAt(0).toUpperCase() + key.trim().slice(1))
+    .join("+");
 
 /** Rótulos dos botões: memory_save pergunta "guardar?"; as demais ações sensíveis, "sim/não". */
 export function pendingLabels(tool: string): { confirm: string; cancel: string } {
@@ -201,6 +214,7 @@ export default function Inicio() {
   const { data: appState } = useAppState();
   const { data: pending } = usePending();
   const status = chatStatus(state, 0);
+  const hotkey = appState?.voice?.hotkey;
   const idle = status.phase === "idle";
 
   const [text, setText] = useState("");
@@ -246,7 +260,9 @@ export default function Inicio() {
             {idle ? (
               <>
                 <span aria-hidden="true" className="size-2 rounded-full bg-success" />
-                <span>Pronto · toque na esfera para falar</span>
+                <span>
+                  Pronto · toque na esfera{hotkey ? ` ou aperte ${hotkeyLabel(hotkey)}` : ""} para falar
+                </span>
               </>
             ) : (
               <span>{status.text}</span>

@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { APP_STATE_KEY } from "@/hooks/use-app-state";
-import { REMINDERS_KEY, useReminders } from "@/hooks/use-shell-data";
-import { ApiError, cancelReminder, createReminder, type NewReminder, type Reminder } from "@/lib/api";
+import { MISSED_KEY, REMINDERS_KEY, useMissedReminders, useReminders } from "@/hooks/use-shell-data";
+import { ApiError, cancelReminder, createReminder, dismissReminder, type NewReminder, type Reminder } from "@/lib/api";
 import { localDate, relativeLabel, whenLabel } from "@/lib/format-when";
 
 type Day = "hoje" | "amanha" | "data";
@@ -152,6 +152,43 @@ function ReminderRow({ reminder, onCancel, busy }: { reminder: Reminder; onCance
   );
 }
 
+function MissedReminders() {
+  const queryClient = useQueryClient();
+  const { data } = useMissedReminders();
+  const dismiss = useMutation({
+    mutationFn: dismissReminder,
+    onError: (err) => toast.error(`Falha ao dispensar: ${err instanceof Error ? err.message : String(err)}`),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: MISSED_KEY }),
+  });
+  if (!data?.length) return null;
+  return (
+    <Card className="gap-0 overflow-hidden rounded-xl border-[rgba(251,191,36,.28)] p-0 shadow-none">
+      <h2 className="border-b border-border-soft px-4 py-2.5 text-[13px] text-warning-foreground">
+        Perdidos: venceram com o NICKEL desligado
+      </h2>
+      <ul aria-label="Lembretes perdidos">
+        {data.map((r) => (
+          <li key={r.id} className="flex items-center gap-3 border-b border-border-soft px-4 py-2.5 last:border-b-0">
+            <span className="shrink-0 font-mono text-[13px] whitespace-nowrap text-subtle-foreground">{r.due_local}</span>
+            <span className="min-w-0 flex-1 truncate text-sm text-foreground">{r.text}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label={`Dispensar ${r.text}`}
+              disabled={dismiss.isPending && dismiss.variables === r.id}
+              onClick={() => dismiss.mutate(r.id)}
+              className="min-h-11 shrink-0 text-muted-foreground md:min-h-9"
+            >
+              Dispensar
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 export default function Lembretes() {
   const queryClient = useQueryClient();
   const { data: reminders, isError } = useReminders();
@@ -179,6 +216,8 @@ export default function Lembretes() {
       </header>
 
       <ReminderForm />
+
+      <MissedReminders />
 
       <Card className="gap-0 overflow-hidden rounded-xl border-border-soft p-0 shadow-none">
         {isError ? (

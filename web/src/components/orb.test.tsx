@@ -33,3 +33,15 @@ test("sem preferência de movimento reduzido, mostra o GIF", () => {
   expect(container.querySelector("img")).not.toBeNull();
   expect(screen.queryByTestId("orb-static")).toBeNull();
 });
+
+test("cada fase tem um movimento: ouvindo e falando movem a esfera; as outras giram o anel", () => {
+  const { rerender } = render(<Orb phase="listening" />);
+  expect(screen.getByTestId("orb-glow").getAttribute("style")).toContain("nk-breathe");
+  expect(screen.queryByTestId("orb-ring")).toBeNull();
+  rerender(<Orb phase="speaking" />);
+  expect(screen.getByTestId("orb-glow").getAttribute("style")).toContain("nk-speak");
+  rerender(<Orb phase="loading" />);
+  expect(screen.queryByTestId("orb-glow")).toBeNull();
+  expect(screen.getByTestId("orb-ring").getAttribute("style")).toContain("3.6s");
+  expect(screen.getByRole("img", { name: "NICKEL: Ligando o modelo" })).toBeInTheDocument();
+});

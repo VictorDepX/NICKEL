@@ -52,6 +52,8 @@ export interface MonitorState {
   think: boolean | null;
   timeline: AuditEvent[];
   runs: Record<string, RunInfo>;
+  /** Turnos esperando a vez: run_id → canal. */
+  queued: Record<string, string>;
 }
 
 export interface TimelineFilter {
@@ -132,6 +134,7 @@ export function initialState(): MonitorState {
     think: null,
     timeline: [],
     runs: {},
+    queued: {},
   };
 }
 
@@ -263,6 +266,25 @@ function ttsMayChangePhase(event: AuditEvent, current: string): boolean {
   return true;
 }
 
+// O modelo pode ligar enquanto o usuário fala (a voz adianta a carga): isso não troca "Ouvindo" por
+// "Ligando o modelo", e o fim da carga só encerra a fase que ela mesma abriu.
+const MODEL_START_BLOCKED = new Set(["listening", "transcribing", "speaking"]);
+
+function modelPhase(event: AuditEvent, current: string): string | null {
+  if (event.status === "starting" || event.status === "waking") return MODEL_START_BLOCKED.has(current) ? null : "loading";
+  if (current !== "loading") return null;
+  return event.status === "error" ? "error" : "idle";
+}
+
+function updateQueue(queued: Record<string, string>, event: AuditEvent): Record<string, string> {
+  if (event.kind === "system" && event.status === "startup") return {}; // o servidor reiniciou: ninguém espera
+  if (event.kind !== "turn" || !event.run_id) return queued;
+  if (event.status === "queued") return { ...queued, [event.run_id]: event.name };
+  if (!(event.run_id in queued)) return queued;
+  const { [event.run_id]: _done, ...rest } = queued;
+  return rest;
+}
+
 export function applyEvent(state: MonitorState, event: AuditEvent, catalog?: Catalog | null): MonitorState {
   if (!event || typeof event.id !== "number" || event.id <= state.lastId) return state;
 
@@ -271,9 +293,10 @@ export function applyEvent(state: MonitorState, event: AuditEvent, catalog?: Cat
   const timeline = [...base, event].slice(-TIMELINE_LIMIT);
   let runs = trackRun(state.runs, event, base.length < state.timeline.length);
   if (state.timeline.length >= TIMELINE_LIMIT) runs = pruneRuns(runs, timeline);
-  const next: MonitorState = { ...state, lastId: event.id, timeline, runs };
+  const next: MonitorState = { ...state, lastId: event.id, timeline, runs, queued: updateQueue(state.queued, event) };
 
-  const phase = ((catalog && catalog.phases) || {})[`${event.kind}/${event.status}`];
+  const mapped = ((catalog && catalog.phases) || {})[`${event.kind}/${event.status}`];
+  const phase = event.kind === "model" ? modelPhase(event, state.phase) : mapped;
   if (phase && phase !== state.phase && ttsMayChangePhase(event, state.phase)) {
     next.phase = phase;
     next.since = event.at;
@@ -484,6 +507,12 @@ export function eventHint(e: AuditEvent): string {
     case "turn/done": return [d.steps != null && `${d.steps} passos`, d.reply_chars != null && `${num(d.reply_chars)} caracteres`].filter(Boolean).join(" · ");
     case "tts/start": return [d.provider, d.voice, d.chars != null && `${num(d.chars)} caracteres`].filter(Boolean).join(" · ");
     case "tts/done": return [d.chars != null && `${num(d.chars)} caracteres`, d.interrupted && "interrompida"].filter(Boolean).join(" · ");
+    case "turn/queued": return d.channel ? `canal ${d.channel}, esperando a vez` : "esperando a vez";
+    case "reminder/delivered":
+    case "reminder/missed": return d.text || "";
+    case "model/starting": return "ligando o llama-server";
+    case "model/waking": return "voltando do repouso";
+    case "model/ready": return formatDuration(e.duration_ms);
     case "tts/error":
     case "tts/skipped": return d.detail || "";
     default: return d.detail || "";
@@ -503,6 +532,7 @@ const ACTIVE_TEXT: Record<string, string> = {
   routing: "Preparando o pedido",
   prompting: "Preparando o pedido",
   answering: "Escrevendo a resposta",
+  loading: "Ligando o modelo",
   confirming: "Aguardando sua confirmação",
   listening: "Ouvindo",
   transcribing: "Transcrevendo o áudio",
@@ -533,7 +563,9 @@ export function chatStatus(state: MonitorState, nowMs: number): ChatStatus {
 
   let text = ACTIVE_TEXT[phase];
   let detail = "";
-  if (phase === "tool") {
+  if (phase === "loading") {
+    detail = "leva cerca de 25 s";
+  } else if (phase === "tool") {
     const tool = last("tool", "start");
     text = tool ? `Executando ${tool.name}` : "Executando ferramenta";
   } else if (phase === "thinking") {

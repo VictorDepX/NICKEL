@@ -26,6 +26,9 @@ export interface VoiceState {
   stt: boolean;
   tts: TtsState;
   microphone: boolean;
+  /** Atalho global ativo (ex.: "ctrl+alt+n"); só no Windows. */
+  hotkey?: string | null;
+  hotkey_error?: string | null;
 }
 
 export interface OAuthStatus {
@@ -35,8 +38,16 @@ export interface OAuthStatus {
   connect_url?: string;
 }
 
+/** Modelo local controlado pelo NICKEL (ausente quando ele não controla). */
+export interface ModelRuntime {
+  state: "off" | "starting" | "sleeping" | "ready";
+  /** `null`: ainda não se sabe (nenhum servidor respondeu). */
+  vision: boolean | null;
+  idle_minutes: number;
+}
+
 export interface AppState {
-  llm: { ok: boolean; model?: string; model_present?: boolean; detail?: string; [key: string]: unknown };
+  llm: { ok: boolean; model?: string; model_present?: boolean; detail?: string; runtime?: ModelRuntime; [key: string]: unknown };
   whatsapp: { ready: boolean; detail?: string; [key: string]: unknown };
   google: OAuthStatus;
   spotify: OAuthStatus;
@@ -52,7 +63,8 @@ export interface AppState {
 
 export type MessageAttachment =
   | { type: "tools"; items: { name: string; ok: boolean; [key: string]: unknown }[] }
-  | { type: "image" | "audio"; [key: string]: unknown };
+  | { type: "image"; url?: string; mime?: string | null; [key: string]: unknown }
+  | { type: "audio"; [key: string]: unknown };
 
 export interface StoredMessage {
   id: number;
@@ -84,6 +96,8 @@ export interface ChatRequest {
   think?: boolean | null;
   /** `undefined`: vale a preferência guardada no servidor. */
   speak?: boolean;
+  /** Data URLs (até 4). */
+  images?: string[];
 }
 
 export interface ChatResponse {
@@ -208,9 +222,10 @@ export const getWorkspaces = () => request<WorkspacesResponse>("/api/workspaces"
 export const activateWorkspace = (id: string) =>
   request<{ active: string; name: string }>(`/api/workspaces/${enc(id)}/activate`, "POST");
 
-export const sendChat = ({ text, think, speak }: ChatRequest) => {
+export const sendChat = ({ text, think, speak, images }: ChatRequest) => {
   const body: Record<string, unknown> = { text, think: think ?? null };
   if (speak !== undefined) body.speak = speak;
+  if (images?.length) body.images = images;
   return request<ChatResponse>("/api/chat", "POST", body);
 };
 
@@ -225,6 +240,8 @@ export const confirmPending = (id: string) => request<{ text: string }>(`/api/pe
 export const cancelPending = (id: string) => request<{ text: string }>(`/api/pending/${enc(id)}/cancel`, "POST");
 
 export const getReminders = () => request<Reminder[]>("/api/reminders");
+export const getMissedReminders = () => request<Reminder[]>("/api/reminders/missed");
+export const dismissReminder = (id: number) => request<{ dismissed: number }>(`/api/reminders/${id}/dismiss`, "POST");
 export const createReminder = ({ text, when }: NewReminder) =>
   request<Reminder>("/api/reminders", "POST", { text, when });
 export const cancelReminder = (id: number) => request<{ cancelled: number }>(`/api/reminders/${id}`, "DELETE");
@@ -240,5 +257,8 @@ export const forgetMemory = (key: string) => request<{ deleted: boolean }>(`/api
 export const getSystemMemory = () => request<SystemMemory>("/api/system/memory");
 
 export const getEventsCatalog = () => request<Required<Catalog>>("/api/events/catalog");
+
+export const startModel = () => request<{ accepted: boolean }>("/api/model/start", "POST");
+export const stopModel = () => request<{ stopped: boolean }>("/api/model/stop", "POST");
 
 export const toggleVoice = () => request<{ state: string }>("/voice/toggle", "POST");

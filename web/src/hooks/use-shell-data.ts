@@ -1,9 +1,10 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getPending, getReminders, getSystemMemory, getWorkspaces, type Reminder, type SystemMemorySample } from "@/lib/api";
+import { getMissedReminders, getPending, getReminders, getSystemMemory, getWorkspaces, type Reminder, type SystemMemorySample } from "@/lib/api";
 import { useEvents } from "./use-events";
 
 export const REMINDERS_KEY = ["reminders"] as const;
+export const MISSED_KEY = ["reminders-missed"] as const;
 export const WORKSPACES_KEY = ["workspaces"] as const;
 export const PENDING_KEY = ["pending"] as const;
 export const SYSTEM_MEMORY_KEY = ["system-memory"] as const;
@@ -11,6 +12,11 @@ export const CONTEXT_WINDOW = 16384;
 
 export function useReminders() {
   return useQuery({ queryKey: REMINDERS_KEY, queryFn: getReminders, refetchInterval: 30_000 });
+}
+
+/** Lembretes que venceram com o NICKEL desligado e ainda não foram dispensados. */
+export function useMissedReminders() {
+  return useQuery({ queryKey: MISSED_KEY, queryFn: getMissedReminders, refetchInterval: 60_000 });
 }
 
 export function useWorkspaces() {

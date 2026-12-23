@@ -8,6 +8,7 @@ import { appState, connector } from "@/test-utils";
 vi.mock("@/lib/api", () => ({
   getState: vi.fn(),
   getReminders: vi.fn(),
+  getMissedReminders: vi.fn(),
   getPending: vi.fn(),
   getWorkspaces: vi.fn(),
   activateWorkspace: vi.fn(),
@@ -53,6 +54,7 @@ function renderShell(route = "/") {
 
 beforeEach(() => {
   vi.mocked(api.getState).mockResolvedValue(appState([connector("llm", "ok")]));
+  vi.mocked(api.getMissedReminders).mockResolvedValue([]);
   vi.mocked(api.getReminders).mockResolvedValue([]);
   vi.mocked(api.getPending).mockResolvedValue([]);
   vi.mocked(api.getWorkspaces).mockResolvedValue({ active: "geral", items: [] });

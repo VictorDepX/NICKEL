@@ -26,6 +26,7 @@ export const PHASE_SHORT: Record<string, string> = {
   idle: "pronto",
   routing: "rota",
   prompting: "lendo",
+  loading: "ligando",
   thinking: "pensando",
   tool: "ferramenta",
   confirming: "confirmação",

@@ -33,7 +33,8 @@ function Frame({ label, caption, ariaLabel, children, compact }: FrameProps) {
   return (
     <div className="flex flex-col items-center gap-1 text-[11.5px] text-muted-foreground">
       <div role="img" aria-label={ariaLabel} className={compact ? "relative size-10" : "relative size-[50px]"}>
-        <svg width="100%" height="100%" viewBox={`0 0 ${SIZE} ${SIZE}`} className="-rotate-90" aria-hidden="true">
+        {/* `size-full` explícito: dentro de um Button, o SVG sem classe `size-*` encolhe para 16 px. */}
+        <svg viewBox={`0 0 ${SIZE} ${SIZE}`} className="size-full -rotate-90" aria-hidden="true">
           <circle cx={SIZE / 2} cy={SIZE / 2} r={RADIUS} fill="none" stroke={TRACK} strokeWidth={STROKE} />
           {children}
         </svg>

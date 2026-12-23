@@ -11,6 +11,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/hooks/use-events", () => ({ useEvents: () => mocks.events }));
 
+vi.mock("@/lib/images", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/images")>("@/lib/images")),
+  shrinkImage: vi.fn(async (file: File) => `data:image/jpeg;base64,${file.name}`), // o jsdom não tem canvas
+}));
+
 vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
   return {
@@ -237,4 +242,67 @@ test("rascunho vindo do Início é enviado uma vez, com o 'Pensar' atual, e o es
   expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ text: "que horas são?", think: true }));
   await screen.findByText("Feito.");
   expect(api.sendChat).toHaveBeenCalledTimes(1);
+});
+
+const photo = (name = "gato.png") => new File(["x"], name, { type: "image/png" });
+
+test("foto anexada vira miniatura, vai com a mensagem e pode ir sem texto", async () => {
+  renderWithProviders(<Conversa />, "/conversa");
+  await screen.findByText(/Geral/);
+  fireEvent.change(screen.getByLabelText("Escolher fotos"), { target: { files: [photo()] } });
+  expect(await screen.findByRole("img", { name: "gato.png" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+  await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(api.sendChat).mock.calls[0][0]).toMatchObject({ text: "", images: ["data:image/jpeg;base64,gato.png"] });
+  expect(screen.queryByRole("list", { name: "Fotos anexadas" })).toBeNull();
+});
+
+test("colar uma captura anexa; colar do Excel (texto + imagem) cola o texto", async () => {
+  renderWithProviders(<Conversa />, "/conversa");
+  await screen.findByText(/Geral/);
+  const field = screen.getByLabelText("Mensagem para o NICKEL");
+  fireEvent.paste(field, { clipboardData: { files: [photo("planilha.png")], getData: () => "1\t2" } });
+  expect(screen.queryByRole("list", { name: "Fotos anexadas" })).toBeNull();
+  fireEvent.paste(field, { clipboardData: { files: [photo("captura.png")], getData: () => "" } });
+  expect(await screen.findByRole("img", { name: "captura.png" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Remover captura.png" }));
+  expect(screen.queryByRole("img", { name: "captura.png" })).toBeNull();
+});
+
+test("foto volta para o campo se o envio falhar", async () => {
+  vi.mocked(api.sendChat).mockRejectedValue(new api.ApiError(422, "Imagem grande demais: o limite é 8 MB."));
+  renderWithProviders(<Conversa />, "/conversa");
+  await screen.findByText(/Geral/);
+  fireEvent.change(screen.getByLabelText("Escolher fotos"), { target: { files: [photo()] } });
+  await screen.findByRole("img", { name: "gato.png" });
+  fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Imagem grande demais");
+  expect(screen.getByRole("img", { name: "gato.png" })).toBeInTheDocument();
+});
+
+test("modelo sem visão desabilita o botão de foto", async () => {
+  vi.mocked(api.getState).mockResolvedValue({
+    ...withVoice(),
+    llm: { ok: true, model: "gemma", runtime: { state: "ready", vision: false, idle_minutes: 20 } },
+  });
+  renderWithProviders(<Conversa />, "/conversa");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Anexar foto" })).toBeDisabled());
+});
+
+test("foto do histórico aparece; a que expirou vira um aviso", async () => {
+  vi.mocked(api.getMessages).mockResolvedValue([
+    { id: 1, channel: "ui", role: "user", content: "(imagem sem legenda)", created_at: "2026-12-22T20:00:00+00:00", attachments: [{ type: "image", url: "/api/media/ui-1.jpg" }] },
+  ]);
+  renderWithProviders(<Conversa />, "/conversa");
+  const image = await screen.findByRole("img", { name: "Foto enviada" });
+  expect(image).toHaveAttribute("src", "/api/media/ui-1.jpg");
+  expect(screen.queryByText("(imagem sem legenda)")).toBeNull();
+  fireEvent.error(image);
+  expect(screen.getByText("[imagem não está mais disponível]")).toBeInTheDocument();
+});
+
+test("linha de status avisa quando o pedido está na fila", () => {
+  mocks.events.state = { ...initialState(), phase: "thinking", queued: { r2: "ui" } };
+  renderWithProviders(<StatusLine state={mocks.events.state} connected sending />);
+  expect(screen.getByRole("status")).toHaveTextContent("Na fila: terminando outro pedido");
 });

@@ -1,5 +1,5 @@
 // Lógica pura da Conversa: o turno atual a partir do monitor e a reconciliação das mensagens locais.
-import type { StoredMessage } from "./api";
+import type { MessageAttachment, StoredMessage } from "./api";
 import { FAKE_TOOL, reasoningSteps, type AuditEvent, type MonitorState } from "./monitor-core";
 
 export type ToolCallState = "running" | "ok" | "error";
@@ -143,6 +143,7 @@ export interface LocalMessage {
   role: "user" | "assistant";
   content: string;
   created_at: string;
+  attachments?: MessageAttachment[];
   /** Maior id do servidor quando a mensagem local nasceu: só uma mensagem mais nova pode substituí-la. */
   afterId: number;
 }

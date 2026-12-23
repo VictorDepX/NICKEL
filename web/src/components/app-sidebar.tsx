@@ -5,6 +5,7 @@ import { activateWorkspace } from "@/lib/api";
 import { useAppState } from "@/hooks/use-app-state";
 import { useReminders, useWorkspaces, WORKSPACES_KEY, REMINDERS_KEY } from "@/hooks/use-shell-data";
 import { Button } from "@/components/ui/button";
+import { MODEL_STATE } from "@/components/model-control";
 import { StatusDot } from "@/components/status-dot";
 import {
   Sidebar,
@@ -76,7 +77,8 @@ export function AppSidebar() {
 
   const badConnectors = appState?.connectors.filter((c) => c.level === "bad").length ?? 0;
   const reminderCount = reminders?.length ?? 0;
-  const llmOk = appState?.llm.ok ?? false;
+  const runtime = appState?.llm.runtime;
+  const llmLevel = runtime ? (runtime.state === "ready" ? "ok" : "rest") : appState?.llm.ok ? "ok" : "bad";
   const model = appState?.llm.model || "Modelo local";
 
   return (
@@ -170,10 +172,10 @@ export function AppSidebar() {
             "group-data-[collapsible=icon]:size-11 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0",
           )}
         >
-          <StatusDot level={llmOk ? "ok" : "bad"} />
+          <StatusDot level={llmLevel} />
           <div className="min-w-0 group-data-[collapsible=icon]:hidden">
             <p className="truncate text-[13px] text-foreground">{model}</p>
-            <p className="font-mono text-[11px] text-subtle-foreground">llama.cpp · local</p>
+            <p className="font-mono text-[11px] text-subtle-foreground">{runtime ? MODEL_STATE[runtime.state] : "llama.cpp · local"}</p>
           </div>
         </div>
       </SidebarFooter>

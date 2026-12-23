@@ -26,6 +26,7 @@ dependencies = [
 voice = [
   "edge-tts>=7.0",
   "faster-whisper>=1.1",
+  "av<19",  # o PyAV 19 tirou um argumento que o faster-whisper 1.2.1 usa: a transcrição quebra
   "piper-tts>=1.3",
   "sounddevice>=0.5",
   "numpy>=1.26",
@@ -37,6 +38,7 @@ music = [
 server = [
   "edge-tts>=7.0",
   "faster-whisper>=1.1",
+  "av<19",  # o PyAV 19 tirou um argumento que o faster-whisper 1.2.1 usa: a transcrição quebra
   "piper-tts>=1.3",
   "shazamio>=0.7",
   "yt-dlp>=2025.1.1",

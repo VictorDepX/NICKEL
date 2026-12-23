@@ -6,6 +6,7 @@ import { PanelLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ResourceButton, ResourceCapsule } from "@/components/resource-capsule";
 import { useAppStateSync } from "@/hooks/use-app-state";
+import { useEventToasts } from "@/hooks/use-event-toasts";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 const STORAGE_KEY = "nickel.sidebar.open";
@@ -38,6 +39,7 @@ export function AppShell() {
   const { pathname } = useLocation();
   const isMobile = useIsMobile();
   useAppStateSync();
+  useEventToasts();
   const withCapsule = CAPSULE_ROUTES.has(pathname);
 
   return (

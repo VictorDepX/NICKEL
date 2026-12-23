@@ -11,6 +11,7 @@ import {
 } from "@/hooks/use-shell-data";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { ModelControl } from "@/components/model-control";
 import { RAM_COLOR, RingGauge, SplitRing, ramLevel } from "@/components/ring-gauge";
 import { StatusDot } from "@/components/status-dot";
 import { cn } from "@/lib/utils";
@@ -127,6 +128,7 @@ export function ResourceCapsule({ className, inSheet = false }: { className?: st
           <div className="flex justify-between"><dt className="text-muted-foreground">Velocidade</dt><dd className="font-mono">{llm?.tokensPerSecond != null ? `${llm.tokensPerSecond.toFixed(1)} tok/s` : "—"}</dd></div>
           <div className="flex justify-between"><dt className="text-muted-foreground">Contexto</dt><dd className="font-mono">{llm?.promptTokens != null ? `${llm.promptTokens}/${CONTEXT_WINDOW}` : `—/${CONTEXT_WINDOW}`}</dd></div>
         </dl>
+        <ModelControl />
       </Section>
 
       <Section title="Hoje">

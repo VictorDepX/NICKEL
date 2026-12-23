@@ -31,9 +31,13 @@ export function StatusLine({ state, connected, sending = false, className }: Sta
   const status = chatStatus(state, now);
   const active = status.active || sending;
 
+  const waiting = sending && Object.values(state.queued).includes("ui");
+
   const phase = status.active ? status.phase : sending ? "prompting" : status.phase;
   const text = status.active ? status.text : sending ? "Enviando" : status.text;
-  const label = `${text}${active ? "…" : ""}${status.active && status.detail ? ` · ${status.detail}` : ""}`;
+  const current = `${text}${active ? "…" : ""}${status.active && status.detail ? ` · ${status.detail}` : ""}`;
+  // O NICKEL atende um pedido por vez: o texto da fase é do turno na frente (WhatsApp ou voz), não deste.
+  const label = waiting ? "Na fila: terminando outro pedido…" : current;
   const idleDetail = !status.active && !sending && status.detail ? status.detail : "";
   const color = PHASE_COLORS[phase] ?? PHASE_COLORS.idle;
 

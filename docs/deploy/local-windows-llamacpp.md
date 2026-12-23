@@ -4,12 +4,10 @@
 
 Guia do [ADR-0003](../adr/0003-workspaces-e-modelo-local.md). Roda o modelo no seu PC (RX 6600 de 8 GB, 24 GB de RAM) e o NICKEL fala com ele por `LLM_PROVIDER=llamacpp`.
 
-> **Estado:** os scripts foram escritos sem acesso ao seu PC e não foram executados lá. O primeiro passo real é o teste do passo 4. As velocidades citadas são estimativas.
-
 ## O que roda
 
 - `llama-server` (llama.cpp, backend **Vulkan**): carrega `gemma-4-26B-A4B-it` em `IQ4_XS` (~13,2 GB). Os pesos dos experts MoE ficam na RAM e a GPU guarda atenção e camadas fixas.
-- NICKEL (Python): `nickel serve` ou `nickel chat`, apontando para `http://127.0.0.1:8080/v1`.
+- NICKEL (Python): `nickel serve` ou `nickel chat`, apontando para `http://127.0.0.1:8081/v1` (a 8080 é do MoneyPrinterTurbo). A porta sai só do `LLM_BASE_URL`: o NICKEL a repassa ao `start-llama.ps1`.
 
 ## 1. Baixar o llama.cpp
 
@@ -25,16 +23,25 @@ Baixa o build `bin-win-vulkan-x64` da última release para `%LOCALAPPDATA%\llama
 .\scripts\windows\get-model.ps1 -WithVision
 ```
 
-Grava em `D:\models` o `google_gemma-4-26B-A4B-it-IQ4_XS.gguf` e, com `-WithVision`, o `mmproj-…-f16.gguf` (necessário para fotos no WhatsApp; ocupa memória extra). O download retoma se cair. Outras quantizações: `-Quant Q4_K_M` (~15,9 GB) ou `-Quant IQ3_M` (~12,4 GB) se a RAM faltar.
+Grava em `D:\models` o `google_gemma-4-26B-A4B-it-IQ4_XS.gguf` e, com `-WithVision`, o `mmproj-…-f16.gguf` (~1,2 GB; necessário para fotos). Já tem o modelo? Use `-OnlyVision`. O download retoma se cair. Outras quantizações: `-Quant Q4_K_M` (~15,9 GB) ou `-Quant IQ3_M` (~12,4 GB) se a RAM faltar.
 
 ## 3. Subir o servidor
 
+O NICKEL faz isto sozinho no primeiro pedido (`LLAMA_AUTOSTART=true`). À mão, só para testar:
+
 ```powershell
-.\scripts\windows\start-llama.ps1            # texto
-.\scripts\windows\start-llama.ps1 -Vision    # com fotos
+.\scripts\windows\start-llama.ps1 -Port 8081            # texto
+.\scripts\windows\start-llama.ps1 -Port 8081 -Vision    # com fotos
 ```
 
 Padrão medido numa RX 6600 8 GB com 20 GB de RAM: `--n-cpu-moe 30` e `--load-mode none` (experts das 30 primeiras camadas residentes na RAM, o resto na GPU; ~21 tok/s de geração, ~190 tok/s de prefill, VRAM ~7,3 GB), contexto de 16k, um slot (`-np 1`) e `--jinja` (necessário para chamada de ferramentas). Espere a mensagem de que o servidor está escutando.
+
+O script também limita a memória, porque os padrões do llama-server são altos para este PC:
+
+- `--cache-ram 2048`: o cache de prompts tem teto padrão de 8 GB, e o log de novembro mostra que ele o atingiu e passou a descartar entradas.
+- `--ctx-checkpoints 8` (padrão: 32): o Gemma 4 guarda checkpoints grandes, e há relatos de falta de RAM com eles e o mmproj ([llama.cpp #21690](https://github.com/ggml-org/llama.cpp/issues/21690)).
+- `--sleep-idle-seconds`: ocioso, o servidor descarrega o modelo e o recarrega no pedido seguinte.
+- Com `-Vision`, o mmproj fica na CPU (`--no-mmproj-offload`) porque a VRAM já está quase cheia, e cada foto usa até 280 tokens.
 
 ## 4. Medir
 
@@ -59,25 +66,28 @@ No `.env`:
 
 ```ini
 LLM_PROVIDER=llamacpp
-LLM_BASE_URL=http://127.0.0.1:8080/v1
+LLM_BASE_URL=http://127.0.0.1:8081/v1
 LLM_MODEL=gemma-4-26b-a4b
 LLM_THINK=false
 LLM_TIMEOUT_SECONDS=300
 LLM_MAX_TOKENS=1500
-OBSIDIAN_VAULT_PATH=C:\Users\Pichau\Documents\Editora
-WORKSPACES_DIR=C:\Users\Pichau\Documents\Editora\NICKEL\Workspaces
+LLM_VISION=true
+STT_MODEL=small
+STT_DEVICE=cpu
+STT_COMPUTE_TYPE=int8
+OBSIDIAN_VAULT_PATH=C:\Users\Pichau\Documents\Archive
 ```
 
-Copie os arquivos de `workspaces\` para `WORKSPACES_DIR` e troque o corpo de cada um pelas instruções reais dos seus Projetos. Depois:
+Troque o corpo dos arquivos de `workspaces\` pelas instruções reais dos seus Projetos (ou aponte `WORKSPACES_DIR` para uma pasta do vault). Depois:
 
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+pip install -e ".[voice,music]"
 nickel doctor
-nickel chat
+nickel up
 ```
 
-No chat: `/ws` lista os workspaces; `/rpg texto` troca e envia.
+Na Conversa: `/ws` lista os workspaces; `/rpg texto` troca e envia.
 
 ## Backend na nuvem para workspaces pesados
 
@@ -91,9 +101,14 @@ LLM_CLOUD_MODEL=qwen3.6-27b
 
 Sem `LLM_CLOUD_BASE_URL`, esses workspaces usam o modelo local.
 
-## O que ainda não está adaptado ao Windows
+## Início com o Windows
 
-Atalho global de voz, notificações do sistema, serviços de fundo e `install.sh` (pensados para Linux). A bridge do WhatsApp (Node + Chromium) e as integrações de Spotify, Google e Obsidian não dependem disso. Detalhes em ADR-0003, "Fora do escopo desta entrega".
+```powershell
+.\scripts\windows\instalar-logon.ps1            # tarefa "NICKEL" no Agendador, só do seu usuário
+.\scripts\windows\instalar-logon.ps1 -Remover
+```
+
+Sobe o servidor 20 s depois do logon, sem janela e sem carregar o modelo.
 
 ## Problemas comuns
 

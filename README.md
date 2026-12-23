@@ -1,6 +1,6 @@
 # NICKEL v2
 
-Assistente pessoal com Qwen. Conversa pelo WhatsApp (texto, áudio e foto) e por voz no PC (push-to-talk), e tem uma UI local para histórico e confirmações.
+Assistente pessoal que roda no seu PC, com o Gemma 4 26B-A4B no llama.cpp. Conversa pela interface local (texto e foto), por voz com um atalho do teclado e pelo WhatsApp (texto, áudio e foto).
 
 - **Skills:** Spotify, reconhecimento de música (Spotify ou YouTube), pensamentos no Obsidian, lembretes que avisam no celular, Gmail, Google Agenda e memória opt-in.
 - **Workspaces:** perfis de trabalho (instruções, ferramentas, pasta de notas e histórico próprios) sobre o mesmo modelo, ao estilo dos Projetos do Claude. Troque com `/ws` e `/<nome>`. Veja [`workspaces/README.md`](workspaces/README.md).
@@ -8,7 +8,7 @@ Assistente pessoal com Qwen. Conversa pelo WhatsApp (texto, áudio e foto) e por
 
 ```
 WhatsApp ─┐                                   ┌─ Spotify / ShazamIO / YouTube
-Voz (PC) ─┼─► Agente (Qwen + tools) ─► Skills ─┼─ Obsidian (vault via Syncthing)
+Voz (PC) ─┼─► Agente (LLM + tools)  ─► Skills ─┼─ Obsidian (vault)
 UI local ─┘        │                           └─ Gmail / Google Agenda
                    └─ SQLite: conversa, confirmações, lembretes, memória, tokens, auditoria
 ```
@@ -17,9 +17,9 @@ UI local ─┘        │                           └─ Gmail / Google Agend
 
 | Modo | Onde roda o NICKEL | Onde roda o modelo | Guia |
 |---|---|---|---|
-| **Servidor** (em uso) | VM ARM grátis da Oracle, 24 h | RunPod Serverless (vLLM), pago por segundo | [`docs/deploy/oracle-runpod.md`](docs/deploy/oracle-runpod.md) |
-| **Local (Linux)** | Linux com GPU NVIDIA de 24 GB | Ollama na mesma máquina | Seção abaixo |
-| **Local (Windows)** | PC Windows (8 GB de VRAM, 20 GB de RAM) | `llama-server` com Gemma 4 26B-A4B (MoE) | [`docs/deploy/local-windows-llamacpp.md`](docs/deploy/local-windows-llamacpp.md) |
+| **Local (Windows)** (em uso) | PC Windows (8 GB de VRAM, 20 GB de RAM) | `llama-server` com Gemma 4 26B-A4B (MoE) | Seção abaixo e [`docs/deploy/local-windows-llamacpp.md`](docs/deploy/local-windows-llamacpp.md) |
+| **Servidor** | VM ARM grátis da Oracle, 24 h | RunPod Serverless (vLLM), pago por segundo | [`docs/deploy/oracle-runpod.md`](docs/deploy/oracle-runpod.md) |
+| **Local (Linux)** | Linux com GPU NVIDIA de 24 GB | Ollama na mesma máquina | [Seção abaixo](#instalação-no-linux) |
 
 Voz falada: Edge TTS (`TTS_PROVIDER=edge`, padrão no PC: voz neural fixa, ~2 s por frase, precisa de internet e ffmpeg) ou VoiceStudio/OmniVoice ([`docs/deploy/voicestudio.md`](docs/deploy/voicestudio.md)).
 
@@ -27,14 +27,36 @@ O modo é definido por `LLM_PROVIDER` no `.env`: `openai` para o RunPod ou outro
 
 No modo servidor, a voz por atalho não existe (a VM não tem microfone), mas áudios pelo WhatsApp funcionam normalmente.
 
-## Requisitos (modo local)
+## No Windows
+
+```powershell
+.\scripts\windows\atualizar.ps1            # código, pacotes de voz e música, .env e reinício
+.\scripts\windows\atualizar.ps1 -Visao     # também baixa o mmproj (~1,2 GB) e liga as fotos
+.\scripts\windows\atualizar.ps1 -Logon     # também sobe sozinho quando você entra no Windows
+```
+
+A primeira instalação (llama.cpp, modelo e `.venv`) está no [guia do Windows](docs/deploy/local-windows-llamacpp.md). No dia a dia:
+
+| Comando | O que faz |
+|---|---|
+| `nickel up` | Sobe o servidor e a ponte do WhatsApp em segundo plano e abre a interface |
+| `nickel down` | Encerra tudo, inclusive o modelo (`--keep-model` o deixa) |
+| `nickel doctor` | Lista o que falta e como resolver |
+| `nickel eval` | Mede o modelo real num conjunto fixo de pedidos, sem tocar nos seus dados |
+
+- **Modelo sob demanda.** O NICKEL liga o `llama-server` no primeiro pedido (~25 s). Depois de `LLAMA_IDLE_MINUTES` sem uso (padrão: 20), o modelo sai da memória e volta no pedido seguinte. No painel *Recursos* há um botão para ligar e desligar na hora.
+- **Voz.** Aperte **Ctrl+Alt+N** (`VOICE_HOTKEY`) em qualquer programa, espere o bipe e fale. Ele para sozinho após 1,5 s de silêncio; apertar enquanto ele fala interrompe. A transcrição roda na CPU (`STT_MODEL=small`, ~1 GB de RAM).
+- **Fotos.** Anexe, cole ou solte até 4 imagens na Conversa. As perguntas seguintes ainda enxergam a última foto.
+- **Lembretes.** Avisam por notificação do Windows, na interface aberta, em voz alta (`REMINDER_SPEAK`) e no WhatsApp. O que vencer com o NICKEL desligado aparece como *perdido*.
+
+## Requisitos (Linux)
 
 - Linux com GPU NVIDIA de 24 GB (o `qwen3.6:27b` ocupa ~19 GB).
 - Python 3.11+, Node.js 20+, ffmpeg.
 - Spotify Premium: o Development Mode da API exige isso desde fev/2026.
-- Syncthing sincronizando o vault `Editora` entre o Windows e esta máquina.
+- Vault do Obsidian nesta máquina (sincronizado, se for o caso).
 
-## Instalação (modo local)
+## Instalação no Linux
 
 ```bash
 git checkout v2
@@ -70,11 +92,11 @@ Depois:
 
 ### Obsidian
 
-As notas vão para `06 Pensamentos/` no vault.
+As notas vão para `Pessoal/Pensamentos/` no vault (`OBSIDIAN_NOTES_DIR`).
 
 - Cada nota tem frontmatter (`type: pensamento`, `categoria`, `fonte`, `status: inbox`) e guarda o texto original num callout recolhido.
 - O NICKEL só **cria** arquivos, nunca edita os existentes, para não gerar conflito no Syncthing.
-- O índice `06 Pensamentos/Pensamentos.md` usa Dataview e já está ligado à `Home`.
+- O índice `Pessoal/Pensamentos/Pensamentos.md` usa Dataview e já está ligado à `Home`.
 
 ## Uso
 
@@ -85,12 +107,12 @@ As notas vão para `06 Pensamentos/` no vault.
 | "que música é essa?" (pela voz, no PC) | Grava 10 s do microfone e identifica |
 | "toca Clube da Esquina" | Busca e toca no dispositivo Spotify ativo |
 | "anota: …" ou um pensamento solto | Nota organizada no Obsidian |
-| *foto* + "o que é isso?" | O Qwen analisa a imagem |
+| *foto* + "o que é isso?" | O modelo analisa a imagem |
 | "manda um e-mail pra Ana dizendo…" | Pede confirmação (*sim/não*) antes de enviar |
 
 Confirmações podem ser respondidas no WhatsApp, pela voz ou na UI. Política completa: [`docs/Nickel/policy_confirmation.md`](docs/Nickel/policy_confirmation.md).
 
-Comandos: `nickel serve` · `nickel listen` (só modo local) · `nickel chat` (texto no terminal) · `nickel doctor` · `nickel keys` · `nickel audit`.
+Comandos: `nickel up` · `nickel down` · `nickel serve` · `nickel listen` · `nickel eval` · `nickel chat` (texto no terminal) · `nickel doctor` · `nickel keys` · `nickel audit`.
 
 ## Monitor e auditoria
 
@@ -119,7 +141,7 @@ docs/Nickel/     persona e políticas (canônicas)
 docs/adr/        decisões de arquitetura
 docs/deploy/     guias de implantação
 docs/processos/  catálogo de eventos e fluxo de um turno (gerados)
-scripts/         install.sh (local), install-server.sh (VM), install-services.sh
+scripts/         install.sh (Linux), install-server.sh (VM), install-services.sh, windows/
 ```
 
 **Nova skill:** crie `nickel/skills/<nome>.py` com `register(registry)`, inclua em `SKILL_MODULES` e atualize `docs/Nickel/tool_contracts.md`.
@@ -137,7 +159,8 @@ Os testes usam dublês para o LLM, o WhatsApp, o Spotify e o reconhecimento; nã
 
 - **Primeira resposta demora (modo servidor).** É a partida a frio do worker no RunPod. O WhatsApp avisa depois de `WA_SLOW_NOTICE_SECONDS`. Para respostas mais rápidas, aumente o *Idle timeout* do endpoint (custa mais).
 - **Falta VRAM (CUDA OOM).** Reduza `LLM_NUM_CTX` ou mova o STT para a CPU com `STT_DEVICE=cpu` e `STT_COMPUTE_TYPE=int8`.
-- **Resposta lenta na voz.** Teste `LLM_MODEL=qwen3.5:9b`.
+- **O modelo não liga (Windows).** Veja `data\logs\llama.log`. Para testar à mão: `.\scripts\windows\start-llama.ps1 -Port 8081`.
+- **O atalho de voz não responde.** Outro programa pode estar usando a combinação: troque `VOICE_HOTKEY` e rode `nickel down` e `nickel up`.
 - **WhatsApp desconectou.** Rode `systemctl --user restart nickel-whatsapp` e, se pedir, escaneie o QR de novo. O open-wa é um cliente não oficial: use com moderação.
 - **Notificação ou áudio não saem pelo serviço.** Rode `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS` e reinicie o `nickel`.
 - **Spotify retorna "Nenhum dispositivo".** Abra o Spotify em algum aparelho, ou defina `SPOTIFY_DEVICE_NAME`.

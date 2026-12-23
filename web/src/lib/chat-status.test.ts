@@ -7,7 +7,7 @@ const catalog = {
     "turn/start": "routing", "route/resolved": "prompting", "prompt/built": "thinking", "llm/start": "thinking",
     "reasoning/progress": "thinking", "reasoning/answering": "answering", "tool/start": "tool", "tool/ok": "thinking",
     "tool/error": "thinking", "confirmation/requested": "confirming", "turn/done": "idle", "turn/error": "error",
-    "tts/start": "speaking", "tts/done": "idle", "tts/error": "error",
+    "voice/listening": "listening", "tts/start": "speaking", "tts/done": "idle", "tts/error": "error",
   },
 };
 const T0 = Date.parse("2026-11-26T15:00:00Z");
@@ -70,4 +70,24 @@ test("fala conta o tempo desde o início da fala; erro mostra o motivo", () => {
   );
   const e = applyEvent(s, ev("tts", "edge", "error", 6, { detail: "sem internet" }), catalog);
   assert.equal(chatStatus(e, T0 + 7000).text, "Erro: sem internet");
+});
+
+test("modelo ligando: vira fase própria e devolve o ocioso quando termina", () => {
+  let s = feed([ev("model", "gemma", "starting", 0, {}, { run_id: null })]);
+  assert.equal(chatStatus(s, T0 + 3000).text, "Ligando o modelo");
+  s = applyEvent(s, ev("model", "gemma", "ready", 25, {}, { run_id: null }), catalog);
+  assert.equal(s.phase, "idle");
+});
+
+test("adiantar o modelo enquanto o usuário fala não apaga 'Ouvindo'", () => {
+  const s = feed([ev("voice", "listening", "listening", 0), ev("model", "gemma", "waking", 1), ev("model", "gemma", "ready", 9)]);
+  assert.equal(s.phase, "listening");
+});
+
+test("fila: entra com turn/queued e sai quando a vez chega ou o servidor reinicia", () => {
+  const waiting = feed([ev("turn", "whatsapp", "start", 0), ev("turn", "ui", "queued", 1, {}, { run_id: "r2" })]);
+  assert.deepEqual(waiting.queued, { r2: "ui" });
+  assert.equal(waiting.runId, "r1"); // quem está na fila não toma o turno atual
+  assert.deepEqual(applyEvent(waiting, ev("turn", "ui", "start", 5, {}, { run_id: "r2" }), catalog).queued, {});
+  assert.deepEqual(applyEvent(waiting, ev("system", "nickel", "startup", 5, {}, { run_id: null }), catalog).queued, {});
 });

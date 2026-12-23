@@ -23,6 +23,7 @@ export const PHASE_COLORS: Record<string, string> = {
   thinking: "var(--phase-thinking)",
   routing: "var(--phase-thinking)",
   prompting: "var(--phase-thinking)",
+  loading: "var(--phase-tool)",
   tool: "var(--phase-tool)",
   confirming: "var(--phase-tool)",
   answering: "var(--phase-answering)",
@@ -34,6 +35,7 @@ export const PHASE_LABELS_PT: Record<string, string> = {
   idle: "Ocioso",
   routing: "Roteando",
   prompting: "Montando prompt",
+  loading: "Ligando o modelo",
   thinking: "Pensando",
   answering: "Respondendo",
   tool: "Executando ferramenta",
@@ -43,6 +45,19 @@ export const PHASE_LABELS_PT: Record<string, string> = {
   speaking: "Falando",
   error: "Erro",
 };
+
+/**
+ * Como a esfera se move em cada fase: ouvindo respira devagar, pensando gira o anel, falando pulsa no ritmo
+ * da fala. `ring` é a volta do anel em segundos (0 = sem anel, porque ali quem se move é a esfera).
+ */
+const MOTION: Record<string, { body?: string; ring: number }> = {
+  listening: { body: "nk-breathe 2.4s ease-in-out infinite", ring: 0 },
+  speaking: { body: "nk-speak 0.9s ease-in-out infinite", ring: 0 },
+  loading: { ring: 3.6 },
+  confirming: { ring: 3.6 },
+  answering: { ring: 1.2 },
+};
+const DEFAULT_MOTION = { ring: 1.8 };
 
 interface OrbProps {
   size?: number;
@@ -56,6 +71,8 @@ export function Orb({ size = 120, phase = "idle", className }: OrbProps) {
   const color = PHASE_COLORS[phase] ?? PHASE_COLORS.idle;
   // Um GIF não para por CSS: com movimento reduzido, troca por um disco estático.
   const reduced = usePrefersReducedMotion();
+  const active = phase !== "idle";
+  const motion: { body?: string; ring: number } = active ? (MOTION[phase] ?? DEFAULT_MOTION) : { ring: 0 };
   return (
     <div
       role="img"
@@ -63,7 +80,15 @@ export function Orb({ size = 120, phase = "idle", className }: OrbProps) {
       className={cn("relative block shrink-0 rounded-full", className)}
       style={{ width: size, height: size }}
     >
-      <div className="absolute inset-0 overflow-hidden rounded-full">
+      {motion.body ? (
+        <span
+          data-testid="orb-glow"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{ boxShadow: `0 0 ${size * 0.28}px ${size * 0.04}px color-mix(in srgb, ${color} 55%, transparent)`, animation: motion.body }}
+        />
+      ) : null}
+      <div className="absolute inset-0 overflow-hidden rounded-full" style={{ animation: motion.body }}>
         {reduced ? (
           <span
             data-testid="orb-static"
@@ -82,7 +107,7 @@ export function Orb({ size = 120, phase = "idle", className }: OrbProps) {
           />
         )}
       </div>
-      {phase !== "idle" ? (
+      {motion.ring || (active && reduced) ? (
         <span
           data-testid="orb-ring"
           aria-hidden="true"
@@ -91,7 +116,7 @@ export function Orb({ size = 120, phase = "idle", className }: OrbProps) {
             inset: "-6%",
             borderTopColor: color,
             borderRightColor: color,
-            animation: "nk-spin 1.8s linear infinite",
+            animation: `nk-spin ${motion.ring || DEFAULT_MOTION.ring}s linear infinite`,
           }}
         />
       ) : null}
