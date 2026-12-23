@@ -41,7 +41,7 @@ PART_TOKENS = 2000  # tamanho de uma parte de `notes_read` e `file_read`
 
 # Memória por relevância. O e5 dá similaridade alta para tudo, então o corte desconta duas coisas: o quanto
 # a memória combina com qualquer pergunta e o quanto a pergunta é genérica (as âncoras). Calibrado em 50
-# memórias e 60 pedidos (tests/fixtures/memorias.json): a certa entra em 29 de 30, e 24 de 30 pedidos
+# memórias e 60 pedidos (tests/fixtures/memorias.json): a certa entra em 29 de 30, e 23 de 30 pedidos
 # sem relação não trazem nenhuma.
 MEMORY_ALL_TOKENS = 450  # até aqui (~30 memórias curtas) todas acompanham a mensagem
 MEMORY_LIMIT = 5
