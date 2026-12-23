@@ -181,8 +181,8 @@ class LlamaRuntime:
             return "ready"
 
     async def _start(self, vision: bool, started: float) -> None:
-        """Sobe o servidor. Sem o rascunho (MTP) se faltou memória na placa agora ou na última vez; na seguinte ele volta."""
-        crowded = self._mtp and await asyncio.to_thread(self._ran_out_of_vram)
+        """Sobe o servidor. Sem o rascunho (MTP) se faltou memória na placa agora ou durante o último uso; na seguinte ele volta."""
+        crowded = self._mtp and await asyncio.to_thread(self._ran_out_of_vram, in_use=True)
         for lean in (True,) if crowded else (False, True):
             if lean and self._mtp:
                 self.audit.record("model", self.settings.llm_model, "starting", {"port": self.port, "vision": vision, "detail": NO_VRAM})
@@ -302,14 +302,17 @@ class LlamaRuntime:
             await asyncio.sleep(POLL)
         raise LlamaError(f"o llama-server não ficou pronto em {self.start_timeout:.0f} s (veja {self.log_path})")
 
-    def _ran_out_of_vram(self) -> bool:
-        """A execução atual (ou a última) do llama-server ficou sem memória na placa?"""
+    def _ran_out_of_vram(self, in_use: bool = False) -> bool:
+        """A execução atual (ou a última) do llama-server ficou sem memória na placa?
+
+        `in_use`: só conta se foi depois de carregar. Uma carga que falhou diz mais sobre o que estava aberto na hora.
+        """
         try:
-            with open(self.log_path, "rb") as file:
-                file.seek(max(0, file.seek(0, 2) - 65536))
-                return b"ErrorOutOfDeviceMemory" in file.read()
+            log_text = self.log_path.read_bytes()
         except OSError:
             return False
+        failed = log_text.find(b"ErrorOutOfDeviceMemory")
+        return failed >= 0 and (not in_use or 0 <= log_text.find(b"listening on http") < failed)
 
     def _log_tail(self) -> str:
         try:

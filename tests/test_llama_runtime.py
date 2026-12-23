@@ -278,6 +278,7 @@ def test_mtp_can_be_turned_off(tmp_path, monkeypatch):
     assert "-NoMtp" in start_command(_settings(tmp_path, llama_mtp=False))
 
 
+LOADED = b"I srv server_on_li: listening on http://127.0.0.1:8081\n"
 OOM = b"E srv decode() failed: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n"
 
 
@@ -307,7 +308,7 @@ def _crowded_card(tmp_path, monkeypatch, *, crash_with_mtp=False):
 
 def test_a_running_model_that_filled_the_card_restarts_once_without_mtp(tmp_path, monkeypatch):
     runtime, alive, spawned = _crowded_card(tmp_path, monkeypatch)
-    runtime.log_path.write_bytes(OOM)
+    runtime.log_path.write_bytes(LOADED + OOM)
 
     assert run(runtime.ensure()) == "ready"
     assert run(runtime.ensure()) == "ready"
@@ -316,6 +317,15 @@ def test_a_running_model_that_filled_the_card_restarts_once_without_mtp(tmp_path
     alive[0], runtime._process = False, None  # desligado: a próxima partida tenta o MTP de novo
     run(runtime.ensure())
     assert spawned == ["sem mtp", "mtp"]
+
+
+def test_an_old_loading_failure_does_not_cost_the_mtp(tmp_path, monkeypatch):
+    runtime, alive, spawned = _crowded_card(tmp_path, monkeypatch)
+    alive[0] = False
+    runtime.log_path.write_bytes(OOM)  # ex.: o Ollama ocupava a placa naquela hora
+
+    assert run(runtime.ensure()) == "ready"
+    assert spawned == ["mtp"]
 
 
 def test_loading_falls_back_to_no_mtp_in_the_same_request(tmp_path, monkeypatch):
