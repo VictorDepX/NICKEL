@@ -60,6 +60,7 @@ import {
   type StoredMessage,
 } from "@/lib/api";
 import { activityPlacement, lastServerId, pendingLocals, turnAnchor, turnView, type LocalMessage } from "@/lib/chat-turn";
+import { AWAY, canReadHere, readHere } from "@/lib/device";
 import { chatStatus, type AuditEvent } from "@/lib/monitor-core";
 import { MESSAGES_KEY, NEW_CHAT, chatPath, handoff, readThink, writeThink } from "@/lib/conversa-prefs";
 import { FILE_EXTENSIONS, documentFiles } from "@/lib/files";
@@ -161,8 +162,9 @@ function Chat({ chat }: { chat: string | null }) {
 
   const think = thinkChoice ?? appState?.think_default ?? false;
   const speak = preferences.data?.speak ?? false;
-  const voiceOn = Boolean(appState?.voice?.tts?.provider);
-  const micAvailable = appState?.voice?.available === true;
+  // Longe do PC (celular), a fala sai neste aparelho e o microfone do PC fica fora de alcance.
+  const voiceOn = AWAY ? canReadHere() : Boolean(appState?.voice?.tts?.provider);
+  const micAvailable = !AWAY && appState?.voice?.available === true;
   const noVision = appState?.llm.runtime?.vision === false;
   const attachFull = documents.full && (noVision || photos.full);
   const canSaveFiles = appState?.obsidian.available === true;
@@ -250,7 +252,7 @@ function Chat({ chat }: { chat: string | null }) {
         {
           text: value,
           think: thinkChoice,
-          speak: preferences.data?.speak,
+          speak: AWAY ? false : preferences.data?.speak,
           ...(images.length ? { images: images.map((image) => image.url) } : {}),
           ...(files.length ? { files: files.flatMap((item) => item.file?.id ?? []) } : {}),
           ...(chat ? { conversation: chat } : {}),
@@ -359,6 +361,7 @@ function Chat({ chat }: { chat: string | null }) {
   };
 
   const listen = (value: string) => {
+    if (AWAY) return readHere(value);
     ttsSpeak(value).catch((err) => toast.error(`Falha ao falar: ${errorText(err)}`));
   };
   const copy = (value: string) => {
@@ -421,7 +424,7 @@ function Chat({ chat }: { chat: string | null }) {
             <BrainIcon aria-hidden="true" />
             <span className="hidden sm:inline">Pensar</span>
           </Toggle>
-          <Toggle
+          {AWAY ? null : <Toggle
             pressed={speak}
             disabled={!voiceOn || preferences.isPending}
             onPressedChange={(value) => speakPref.mutate(value)}
@@ -431,7 +434,7 @@ function Chat({ chat }: { chat: string | null }) {
           >
             <Volume2Icon aria-hidden="true" />
             <span className="hidden sm:inline">Falar respostas</span>
-          </Toggle>
+          </Toggle>}
         </div>
       </header>
 
@@ -485,7 +488,7 @@ function Chat({ chat }: { chat: string | null }) {
       </Conversation>
 
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pb-4 md:px-6">
-        {speaking ? <VoiceBar onStop={stopSpeech} /> : null}
+        {speaking && !AWAY ? <VoiceBar onStop={stopSpeech} /> : null}
         <StatusLine state={state} connected={connected} sending={sending} />
         {editing !== null ? (
           <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5 text-[12.5px] text-muted-foreground">
@@ -533,7 +536,7 @@ function Chat({ chat }: { chat: string | null }) {
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools>
-              <Tooltip>
+              {AWAY ? null : <Tooltip>
                 <TooltipTrigger asChild>
                   {/* Botão desabilitado não recebe foco nem hover: o span segura a dica. */}
                   <span tabIndex={micAvailable ? -1 : 0} className="inline-flex rounded-full">
@@ -549,7 +552,7 @@ function Chat({ chat }: { chat: string | null }) {
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>{micAvailable ? "Falar com o NICKEL" : "Microfone não configurado"}</TooltipContent>
-              </Tooltip>
+              </Tooltip>}
               <input
                 ref={fileInput}
                 type="file"

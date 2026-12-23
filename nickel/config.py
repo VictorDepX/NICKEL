@@ -43,6 +43,8 @@ class Settings:
     # Geral
     host: str = "127.0.0.1"
     port: int = 8000
+    remote_host: str | None = None  # endereço do Tailscale Serve (ex.: pc.tailnet.ts.net); vazio = só este PC
+    remote_user: str | None = None  # conta do Tailscale aceita no endereço remoto
     data_dir: Path = Path("data")
     timezone: str = "America/Sao_Paulo"
     backup_path: Path | None = None  # pasta das cópias do banco (padrão: data/backups)
@@ -177,6 +179,8 @@ class Settings:
         return cls(
             host=_str(env, "NICKEL_HOST", cls.host),
             port=_int(env, "NICKEL_PORT", cls.port),
+            remote_host=(_str(env, "NICKEL_REMOTE_HOST") or "").lower() or None,
+            remote_user=(_str(env, "NICKEL_REMOTE_USER") or "").lower() or None,
             data_dir=Path(_str(env, "NICKEL_DATA_DIR", "data")),
             timezone=_str(env, "NICKEL_TIMEZONE", cls.timezone),
             backup_path=Path(_str(env, "BACKUP_DIR")).expanduser() if _str(env, "BACKUP_DIR") else None,

@@ -8,6 +8,7 @@ import json
 import logging
 import threading
 from contextlib import asynccontextmanager
+from ipaddress import ip_address
 from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -77,6 +78,26 @@ def _cross_site(request: Request) -> bool:
     if origin is None:
         return request.headers.get("sec-fetch-site") == "cross-site"
     return urlsplit(origin).netloc != request.headers.get("host")
+
+
+def _host_refusal(request: Request, settings: Settings) -> str | None:
+    """Motivo para recusar o endereço usado, ou None.
+
+    Um site malicioso pode apontar o próprio domínio para 127.0.0.1 (DNS rebinding) e ler as conversas como se fosse
+    a GUI. IP e nome sem ponto (`localhost`) não passam por DNS público; nome com ponto, só o do Tailscale Serve,
+    que informa a conta de quem acessa em `Tailscale-User-Login`.
+    """
+    name = (urlsplit(f"//{request.headers.get('host', '')}").hostname or "").lower()
+    if name and name == settings.remote_host:
+        user = request.headers.get("tailscale-user-login", "").lower()
+        return None if settings.remote_user and user == settings.remote_user else "Conta sem acesso a este NICKEL."
+    if "." not in name:
+        return None
+    try:
+        ip_address(name)
+    except ValueError:
+        return "Endereço não autorizado."
+    return None
 
 
 def _frame(event: dict[str, Any]) -> str:
@@ -253,6 +274,12 @@ def create_app(
         if request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache"
         return response
+
+    @app.middleware("http")
+    async def known_hosts(request: Request, call_next):
+        if reason := _host_refusal(request, services.settings):
+            return JSONResponse({"detail": reason}, status_code=403)
+        return await call_next(request)
 
     @app.middleware("http")
     async def same_origin_writes(request: Request, call_next):

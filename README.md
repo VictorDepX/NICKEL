@@ -58,6 +58,19 @@ A primeira instalação (llama.cpp, modelo e `.venv`) está no [guia do Windows]
 - **Cópia do banco.** Uma por dia em `data/backups`, com 7 guardadas (`BACKUP_DIR`, `BACKUP_KEEP`). Para restaurar: `nickel down`, copie o arquivo escolhido para `data/nickel.db` e apague `data/nickel.db-wal` e `data/nickel.db-shm`. A auditoria guarda 30 dias (`AUDIT_DAYS`).
 - **Lembretes.** Avisam por notificação do Windows, na interface aberta, em voz alta (`REMINDER_SPEAK`) e no WhatsApp. O que vencer com o NICKEL desligado aparece como *perdido*.
 
+### No celular
+
+Com o Tailscale instalado no PC e no celular, na mesma conta:
+
+```powershell
+.\scripts\windows\celular.ps1            # liga e mostra o endereço
+.\scripts\windows\celular.ps1 -Desligar  # tira do ar
+```
+
+Reinicie o NICKEL, abra o endereço no Chrome do celular e use *Adicionar à tela inicial*. O endereço existe só na sua rede privada e só abre com a sua conta. O PC precisa estar ligado e acordado.
+
+No celular, "Ouvir" usa a voz do próprio aparelho. O microfone e "Falar respostas" somem, porque ligariam os do PC: para ditar, use o microfone do teclado.
+
 ## Requisitos (Linux)
 
 - Linux com GPU NVIDIA de 24 GB (o `qwen3.6:27b` ocupa ~19 GB).
@@ -125,7 +138,7 @@ Comandos: `nickel up` · `nickel down` · `nickel serve` · `nickel listen` · `
 
 ## Monitor e auditoria
 
-A tela **Monitor** da UI (menu lateral) mostra, ao vivo, a fase do agente (roteando, pensando, executando ferramenta etc.), o raciocínio do modelo, as ferramentas usadas e a linha do tempo de cada execução; na **Conversa**, a linha de status e a esfera seguem a mesma fase. Para o modelo pensar antes de responder, ative o botão **Pensar** no campo de mensagem da Conversa (ou do Início); sem mexer nele, vale o padrão do servidor (`think` do workspace ativo ou `LLM_THINK`). O monitor não tem autenticação. O servidor escuta só em `127.0.0.1`, mas o guia da Oracle ([seção 6](docs/deploy/oracle-runpod.md#6-celular-opcional)) publica a UI, com o monitor, na sua tailnet com `tailscale serve`: qualquer aparelho da tailnet consegue abri-la.
+A tela **Monitor** da UI (menu lateral) mostra, ao vivo, a fase do agente (roteando, pensando, executando ferramenta etc.), o raciocínio do modelo, as ferramentas usadas e a linha do tempo de cada execução; na **Conversa**, a linha de status e a esfera seguem a mesma fase. Para o modelo pensar antes de responder, ative o botão **Pensar** no campo de mensagem da Conversa (ou do Início); sem mexer nele, vale o padrão do servidor (`think` do workspace ativo ou `LLM_THINK`). O monitor não tem senha. O servidor escuta só em `127.0.0.1`, e o endereço do celular ([abaixo](#no-celular)) só abre com a sua conta do Tailscale. O guia da Oracle ([seção 6](docs/deploy/oracle-runpod.md#6-celular-opcional)) publica a UI, com o monitor, na sua tailnet com `tailscale serve`: qualquer aparelho da tailnet consegue abri-la.
 
 Pela linha de comando:
 

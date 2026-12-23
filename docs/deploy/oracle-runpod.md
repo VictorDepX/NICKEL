@@ -134,6 +134,8 @@ sudo tailscale up
 sudo tailscale serve --bg 8000
 ```
 
+No `.env`, informe `NICKEL_REMOTE_HOST` (o endereço, sem `https://`) e `NICKEL_REMOTE_USER` (a sua conta do Tailscale) e reinicie o NICKEL. Sem os dois, o endereço responde "sem acesso".
+
 Instale o app do Tailscale no celular, com a mesma conta. A UI fica em `https://NOME-DA-VM.SEU-TAILNET.ts.net`, acessível só pelos seus aparelhos. Faça o OAuth pelo túnel SSH: o Google e o Spotify redirecionam para `localhost`.
 
 ## 7. Conferir

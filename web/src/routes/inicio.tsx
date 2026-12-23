@@ -12,6 +12,7 @@ import { nextReminder, useMissedReminders, usePending, useReminders, useWorkspac
 import { getMessages, toggleVoice, type PendingAction } from "@/lib/api";
 import { chatStatus } from "@/lib/monitor-core";
 import { MESSAGES_KEY, readThink, writeThink } from "@/lib/conversa-prefs";
+import { AWAY } from "@/lib/device";
 import { cn } from "@/lib/utils";
 
 /** Nome usado na saudação. */
@@ -223,7 +224,7 @@ export default function Inicio() {
 
   const talk = () => {
     navigate("/conversa");
-    if (appState?.voice?.available) {
+    if (!AWAY && appState?.voice?.available) {
       toggleVoice().catch((err) => toast.error(`Falha no microfone: ${errorText(err)}`));
     }
   };
@@ -249,7 +250,7 @@ export default function Inicio() {
         <div className="flex flex-col items-center gap-4 pt-2 text-center">
           <button
             type="button"
-            aria-label="Falar com o NICKEL"
+            aria-label={AWAY ? "Abrir a conversa" : "Falar com o NICKEL"}
             onClick={talk}
             className="rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
           >
@@ -261,7 +262,7 @@ export default function Inicio() {
               <>
                 <span aria-hidden="true" className="size-2 rounded-full bg-success" />
                 <span>
-                  Pronto · toque na esfera{hotkey ? ` ou aperte ${hotkeyLabel(hotkey)}` : ""} para falar
+                  {AWAY ? "Pronto · toque na esfera para conversar" : `Pronto · toque na esfera${hotkey ? ` ou aperte ${hotkeyLabel(hotkey)}` : ""} para falar`}
                 </span>
               </>
             ) : (

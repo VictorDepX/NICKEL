@@ -210,6 +210,8 @@ async def _doctor() -> int:
     if settings.backup_keep > 0:
         copies = backups(settings.backup_dir)
         line(bool(copies), f"Cópia do banco ({copies[0].name})" if copies else "Cópia do banco", "o NICKEL faz a primeira ao subir")
+    if settings.remote_host:
+        line(bool(settings.remote_user), f"Celular: https://{settings.remote_host}", "falta a conta; rode scripts\\windows\\celular.ps1")
     from nickel.core.files import missing_packages
 
     line(not missing_packages(), "Leitura de PDF, DOCX, XLSX e PPTX", extra("files"))
