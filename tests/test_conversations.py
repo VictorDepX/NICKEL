@@ -1,0 +1,166 @@
+"""Conversas avulsas, resposta ao vivo, parar e refazer."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import StreamingFakeLLM, call, run, say
+from nickel.app import create_app
+from nickel.core.agent import STOPPED, Agent, Turn
+from nickel.core.stores import title_from
+from nickel.skills import build_registry
+
+
+@pytest.fixture
+def client(services):
+    with TestClient(create_app(services=services, background=False)) as test_client:
+        yield test_client
+
+
+def _new(client) -> str:
+    return client.post("/api/conversations").json()["id"]
+
+
+def _send(client, text: str, **extra) -> dict:
+    response = client.post("/api/chat", json={"text": text, **extra})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _texts(client, conversation: str | None = None) -> list[str]:
+    params = {"conversation": conversation} if conversation else {}
+    return [m["content"] for m in client.get("/api/messages", params=params).json()]
+
+
+def _prompt(services) -> str:
+    return " ".join(str(m.get("content")) for m in services.llm.calls[-1]["messages"])
+
+
+def test_a_new_conversation_has_its_own_history_and_title(client, services):
+    services.llm.queue(say("Oi."), say("Boa ideia."))
+    _send(client, "segredo da contínua")
+    chat = _new(client)
+    _send(client, "planejar a viagem ao Jalapão", conversation=chat)
+    assert "segredo da contínua" not in _prompt(services)
+    assert _texts(client, chat) == ["planejar a viagem ao Jalapão", "Boa ideia."]
+    assert _texts(client) == ["segredo da contínua", "Oi."]
+    [row] = client.get("/api/conversations").json()
+    assert (row["id"], row["title"]) == (chat, "planejar a viagem ao Jalapão")
+
+
+def test_title_is_cut_at_a_word():
+    title = title_from("\n  Preciso de ajuda para comparar o financiamento da moto nova com o consórcio do banco")
+    assert title == "Preciso de ajuda para comparar o financiamento da moto nova…"
+
+
+def test_rename_export_and_delete(client, services):
+    services.llm.queue(say("Feito."))
+    chat = _new(client)
+    _send(client, "oi", conversation=chat)
+    assert client.patch(f"/api/conversations/{chat}", json={"title": "Moto"}).json()["title"] == "Moto"
+    assert client.patch(f"/api/conversations/{chat}", json={"title": " "}).status_code == 422
+    exported = client.get(f"/api/conversations/{chat}/export.md")
+    assert exported.text.startswith("# Moto\n\n**Você** · ") and "Feito." in exported.text
+    assert "Moto.md" in exported.headers["content-disposition"]
+    assert client.delete(f"/api/conversations/{chat}").json() == {"deleted": True}
+    assert client.get("/api/messages", params={"conversation": chat}).status_code == 404
+    assert services.db.query("SELECT * FROM messages") == []
+
+
+def test_search_ignores_accents_and_finds_the_middle_of_a_conversation(client, services):
+    services.llm.queue(say("O consórcio não tem juros, mas tem taxa de administração."), say("Certo."))
+    chat = _new(client)
+    _send(client, "moto nova", conversation=chat)
+    _send(client, "outra coisa")
+    [hit] = client.get("/api/conversations/search", params={"q": "CONSORCIO juros"}).json()
+    assert hit["conversation"] == chat and "consórcio" in hit["content"]
+    [hit] = client.get("/api/conversations/search", params={"q": "outra"}).json()
+    assert hit["conversation"] is None and hit["title"] == "Conversa contínua"
+    assert client.get("/api/conversations/search", params={"q": " "}).json() == []
+
+
+def test_redo_hides_the_old_version_from_screen_and_model(client, services):
+    services.llm.queue(say("Resposta velha."), say("Resposta nova."))
+    chat = _new(client)
+    _send(client, "pergunta errada", conversation=chat)
+    first = client.get("/api/messages", params={"conversation": chat}).json()[0]
+    _send(client, "pergunta certa", conversation=chat, replace_id=first["id"])
+    assert _texts(client, chat) == ["pergunta certa", "Resposta nova."]
+    assert "errada" not in _prompt(services) and "velha" not in _prompt(services)
+    assert len(services.db.query("SELECT * FROM messages")) == 4  # nada foi apagado
+
+
+def test_redo_without_text_repeats_the_original_and_rejects_foreign_messages(client, services):
+    services.llm.queue(say("A"), say("B"))
+    chat = _new(client)
+    _send(client, "conte uma história", conversation=chat)
+    question, answer = client.get("/api/messages", params={"conversation": chat}).json()
+    for payload in ({"replace_id": answer["id"], "conversation": chat}, {"replace_id": question["id"]}):
+        assert client.post("/api/chat", json=payload).status_code == 404
+    _send(client, "", conversation=chat, replace_id=question["id"])
+    assert _texts(client, chat) == ["conte uma história", "B"]
+
+
+def test_confirmation_belongs_to_the_conversation_that_asked(client, services):
+    services.llm.queue(call("memory_save", key="cor", value="azul"), say("Não entendi."))
+    chat = _new(client)
+    _send(client, "guarda que gosto de azul", conversation=chat)
+    _send(client, "sim")  # na conversa contínua: não confirma o que a outra pediu
+    assert services.memory.all() == []
+    _send(client, "sim", conversation=chat)
+    assert services.memory.all()[0]["value"] == "azul"
+    assert _texts(client, chat)[-1] == "Guardado: cor."
+
+
+def _stream(client, **payload) -> list[dict]:
+    with client.stream("POST", "/api/chat", json={**payload, "stream": True}) as response:
+        return [json.loads(line) for line in response.iter_lines()]
+
+
+def test_the_answer_arrives_in_pieces(client, services):
+    services.llm = StreamingFakeLLM([say("Olá, Victor.")], [("reasoning", "hmm"), ("content", "Olá, "), ("content", "Victor.")])
+    events = _stream(client, text="oi")
+    assert [e["type"] for e in events] == ["start", "reset", "delta", "delta", "done"]
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == events[-1]["text"] == "Olá, Victor."
+
+
+def test_a_failure_during_the_stream_is_reported(client, services):
+    class Broken(StreamingFakeLLM):
+        async def chat(self, *args, **kwargs):
+            raise RuntimeError("quebrou")
+
+    services.llm = Broken()
+    assert _stream(client, text="oi")[-1] == {"type": "error", "detail": "quebrou"}
+
+
+def test_stop_keeps_what_was_written_and_cancels_the_model(services):
+    cancelled = []
+
+    class Endless(StreamingFakeLLM):
+        async def chat(self, messages, tools=None, options=None, on_delta=None):
+            on_delta("content", "Era uma vez")
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+    services.llm = Endless()
+    agent = Agent(services, build_registry())
+
+    async def scenario():
+        turn = asyncio.create_task(agent.handle(Turn(channel="ui", text="história")))
+        await asyncio.sleep(0.05)
+        assert agent.stop("outro") is False
+        assert agent.stop() is True
+        return await asyncio.wait_for(turn, 2)
+
+    reply = run(scenario())
+    assert reply.stopped and reply.text == f"Era uma vez\n\n{STOPPED}"
+    assert cancelled == [True]
+    assert services.conversations.recent(5)[-1].content == reply.text
+    assert agent.stop() is False

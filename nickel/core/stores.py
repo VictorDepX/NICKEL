@@ -13,12 +13,13 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from nickel.core.db import Database, dumps, iso, parse_iso, utcnow
+from nickel.core.db import Database, dumps, fold, iso, parse_iso, utcnow
 from nickel.core.trace import current_run_id
 
 log = logging.getLogger(__name__)
 
 MAIN_CONVERSATION = "main"
+TITLE_CHARS = 60
 MAX_TEXT_LIMIT = 4000
 PROGRESS_MAX_AGE = timedelta(hours=1)  # idade a partir da qual `reasoning/progress` órfão é apagado no startup
 
@@ -33,10 +34,36 @@ class StoredMessage:
     created_at: str = ""
 
 
+def title_from(text: str) -> str:
+    """Título de uma conversa: a primeira linha do primeiro pedido, cortada em fim de palavra."""
+    line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    if len(line) <= TITLE_CHARS:
+        return line
+    return line[:TITLE_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
+
+
+def _message(row: dict[str, Any]) -> StoredMessage:
+    return StoredMessage(
+        id=row["id"],
+        channel=row["channel"],
+        role=row["role"],
+        content=row["content"],
+        attachments=json.loads(row["attachments"] or "[]"),
+        created_at=row["created_at"],
+    )
+
+
 class ConversationStore:
+    """Mensagens e conversas.
+
+    Cada área tem uma conversa contínua (`Workspace.conversation`), usada por WhatsApp, voz e lembretes, que
+    não aparece em `conversations`. As conversas avulsas, criadas na GUI, têm uma linha lá.
+    """
+
     def __init__(self, db: Database) -> None:
         self.db = db
 
+    # -- mensagens
     def add(
         self,
         role: str,
@@ -46,32 +73,98 @@ class ConversationStore:
         attachments: list[dict[str, Any]] | None = None,
         conversation: str = MAIN_CONVERSATION,
     ) -> int:
-        return self.db.execute(
+        now = iso(utcnow())
+        message_id = self.db.execute(
             "INSERT INTO messages (conversation, channel, role, content, attachments, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
-            (conversation, channel, role, content, dumps(attachments or []), iso(utcnow())),
+            (conversation, channel, role, content, dumps(attachments or []), now),
         )
+        title = title_from(content) if role == "user" else ""
+        self.db.execute(
+            "UPDATE conversations SET updated_at = ?, title = CASE WHEN title = '' THEN ? ELSE title END WHERE id = ?",
+            (now, title, conversation),
+        )
+        return message_id
 
     def count(self, conversation: str = MAIN_CONVERSATION) -> int:
-        rows = self.db.query("SELECT COUNT(*) AS n FROM messages WHERE conversation = ?", (conversation,))
+        rows = self.db.query(
+            "SELECT COUNT(*) AS n FROM messages WHERE conversation = ? AND hidden = 0", (conversation,)
+        )
         return int(rows[0]["n"]) if rows else 0
 
     def recent(self, limit: int, conversation: str = MAIN_CONVERSATION) -> list[StoredMessage]:
         rows = self.db.query(
-            "SELECT * FROM messages WHERE conversation = ? ORDER BY id DESC LIMIT ?",
+            "SELECT * FROM messages WHERE conversation = ? AND hidden = 0 ORDER BY id DESC LIMIT ?",
             (conversation, limit),
         )
-        return [
-            StoredMessage(
-                id=row["id"],
-                channel=row["channel"],
-                role=row["role"],
-                content=row["content"],
-                attachments=json.loads(row["attachments"] or "[]"),
-                created_at=row["created_at"],
-            )
-            for row in reversed(rows)
-        ]
+        return [_message(row) for row in reversed(rows)]
+
+    def message(self, message_id: int, conversation: str) -> StoredMessage | None:
+        row = self.db.query_one(
+            "SELECT * FROM messages WHERE id = ? AND conversation = ? AND hidden = 0", (message_id, conversation)
+        )
+        return _message(row) if row else None
+
+    def hide_from(self, message_id: int, conversation: str) -> int:
+        """Tira da tela e do contexto esta mensagem e as seguintes. Elas continuam no banco."""
+        return self.db.delete(
+            "UPDATE messages SET hidden = 1 WHERE conversation = ? AND id >= ? AND hidden = 0",
+            (conversation, message_id),
+        )
+
+    # -- conversas avulsas
+    def create(self, workspace: str, title: str = "") -> dict[str, Any]:
+        now = iso(utcnow())
+        row = {"id": f"c-{uuid.uuid4().hex[:12]}", "workspace": workspace, "title": title, "created_at": now, "updated_at": now}
+        self.db.execute(
+            "INSERT INTO conversations (id, workspace, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            tuple(row.values()),
+        )
+        return row
+
+    def get(self, conversation: str) -> dict[str, Any] | None:
+        return self.db.query_one("SELECT * FROM conversations WHERE id = ?", (conversation,))
+
+    def list(self, workspace: str, limit: int = 200) -> list[dict[str, Any]]:
+        return self.db.query(
+            "SELECT * FROM conversations WHERE workspace = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+            (workspace, limit),
+        )
+
+    def rename(self, conversation: str, title: str) -> bool:
+        return bool(self.db.delete("UPDATE conversations SET title = ? WHERE id = ?", (title.strip(), conversation)))
+
+    def delete(self, conversation: str) -> bool:
+        """Apaga a conversa avulsa e tudo dela, inclusive as versões ocultas."""
+        if not self.db.delete("DELETE FROM conversations WHERE id = ?", (conversation,)):
+            return False
+        self.db.delete("DELETE FROM messages WHERE conversation = ?", (conversation,))
+        self.db.delete("DELETE FROM pending_actions WHERE conversation = ?", (conversation,))
+        return True
+
+    def search(self, query: str, limit: int = 30) -> list[dict[str, Any]]:
+        """Mensagens com todas as palavras de `query` (sem diferenciar acentos), das mais novas para as antigas."""
+        words = fold(query).split()
+        if not words:
+            return []
+        where = " AND ".join("instr(fold(m.content || ' ' || COALESCE(c.title, '')), ?) > 0" for _ in words)
+        rows = self.db.query(
+            "SELECT m.id, m.conversation, m.role, m.content, m.created_at, c.title, c.workspace FROM messages m"
+            f" LEFT JOIN conversations c ON c.id = m.conversation WHERE m.hidden = 0 AND {where}"
+            " ORDER BY m.id DESC LIMIT ?",
+            (*words, limit),
+        )
+        return [{**row, "content": excerpt(row["content"], words)} for row in rows]
+
+
+def excerpt(text: str, words: list[str], size: int = 160) -> str:
+    """Trecho de `text` em volta da primeira palavra achada."""
+    flat = " ".join(text.split())
+    folded = fold(flat)
+    found = [folded.find(word) for word in words if word in folded]
+    start = max(0, (min(found) if found else 0) - size // 3)
+    piece = flat[start : start + size].strip()
+    return ("…" if start else "") + piece + ("…" if start + size < len(flat) else "")
 
 
 @dataclass
@@ -84,6 +177,7 @@ class PendingAction:
     status: str
     created_at: str
     result: dict[str, Any] | None = None
+    conversation: str = MAIN_CONVERSATION
 
 
 class PendingActionStore:
@@ -116,7 +210,7 @@ class PendingActionStore:
             " VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
             (action_id, conversation, channel, tool, dumps(arguments), summary, now),
         )
-        return PendingAction(action_id, tool, arguments, summary, channel, "pending", now)
+        return PendingAction(action_id, tool, arguments, summary, channel, "pending", now, conversation=conversation)
 
     def current(self, conversation: str = MAIN_CONVERSATION) -> PendingAction | None:
         self.expire_old()
@@ -163,6 +257,7 @@ class PendingActionStore:
             status=row["status"],
             created_at=row["created_at"],
             result=json.loads(row["result"]) if row.get("result") else None,
+            conversation=row["conversation"],
         )
 
 

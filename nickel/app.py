@@ -26,9 +26,9 @@ from nickel.core.connectors import build_connectors
 from nickel.core.db import utcnow
 from nickel.core.events import CATALOG, PHASE_LABELS, PHASES
 from nickel.core.files import MAX_BYTES as MAX_FILE_BYTES, MAX_FILES, MIMES as FILE_MIMES, FileError
-from nickel.core.images import MIMES, ImageError, media_file, save_images
+from nickel.core.images import MIMES, ImageError, media_file, read_images, save_images
 from nickel.core.llama_runtime import LlamaError
-from nickel.core.report import render_run_report
+from nickel.core.report import render_conversation, render_run_report
 from nickel.core.trace import new_run_id, run_scope
 from nickel.core.skills import ToolRegistry
 from nickel.core.sysmon import MemorySampler
@@ -298,12 +298,77 @@ def create_app(
     async def system_memory() -> dict[str, Any]:
         return memory_sampler.snapshot()
 
-    @app.get("/api/messages")
-    async def messages(limit: int = 60, workspace: str | None = None) -> list[dict[str, Any]]:
+    # ------------------------------------------------------------------ Conversas
+    def conversation_row(conversation: str) -> dict[str, Any]:
+        row = services.conversations.get(conversation)
+        if row is None:
+            raise HTTPException(404, "Esta conversa não existe mais.")
+        return row
+
+    @app.get("/api/conversations")
+    async def conversations(workspace: str | None = None) -> list[dict[str, Any]]:
         selected = services.workspaces.get(workspace) if workspace else services.workspaces.active()
         if selected is None:
             raise HTTPException(404, "Workspace inexistente.")
-        recent = services.conversations.recent(min(limit, 300), selected.conversation)
+        return services.conversations.list(selected.id)
+
+    @app.post("/api/conversations", status_code=201)
+    async def create_conversation() -> dict[str, Any]:
+        return services.conversations.create(services.workspaces.active().id)
+
+    @app.get("/api/conversations/search")
+    async def search_conversations(q: str = "") -> list[dict[str, Any]]:
+        names = {item.conversation: item for item in services.workspaces.all()}
+        found = []
+        for row in await asyncio.to_thread(services.conversations.search, q[:200]):
+            area = names.get(row["conversation"])
+            if row["title"] is None and area is None:
+                continue  # conversa contínua de uma área que não existe mais
+            found.append(
+                {
+                    **row,
+                    "conversation": None if row["title"] is None else row["conversation"],
+                    "title": row["title"] if row["title"] is not None else "Conversa contínua",
+                    "workspace": row["workspace"] or area.id,
+                }
+            )
+        return found
+
+    @app.patch("/api/conversations/{conversation}")
+    async def rename_conversation(conversation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        title = str(payload.get("title") or "").strip()[:120]
+        if not title:
+            raise HTTPException(422, "Escreva um título.")
+        conversation_row(conversation)
+        services.conversations.rename(conversation, title)
+        return conversation_row(conversation)
+
+    @app.delete("/api/conversations/{conversation}")
+    async def delete_conversation(conversation: str) -> dict[str, bool]:
+        conversation_row(conversation)
+        return {"deleted": services.conversations.delete(conversation)}
+
+    @app.get("/api/conversations/{conversation}/export.md")
+    async def export_conversation(conversation: str) -> Response:
+        row = conversation_row(conversation)
+        text = render_conversation(row, services.conversations.recent(100_000, conversation), settings.timezone)
+        name = quote(f"{row['title'] or 'conversa'}.md")
+        return Response(
+            text,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"},
+        )
+
+    @app.get("/api/messages")
+    async def messages(limit: int = 60, workspace: str | None = None, conversation: str | None = None) -> list[dict[str, Any]]:
+        if conversation:
+            target = conversation_row(conversation)["id"]
+        else:
+            selected = services.workspaces.get(workspace) if workspace else services.workspaces.active()
+            if selected is None:
+                raise HTTPException(404, "Workspace inexistente.")
+            target = selected.conversation
+        recent = services.conversations.recent(min(limit, 300), target)
         return [{**message.__dict__, "attachments": _public_attachments(message.attachments)} for message in recent]
 
     @app.get("/api/media/{name}")
@@ -350,9 +415,24 @@ def create_app(
         """Preferência "Falar respostas" da GUI, guardada no StateStore (padrão: desligada)."""
         return services.state is not None and services.state.get(SPEAK_KEY) == "1"
 
-    @app.post("/api/chat")
-    async def chat(payload: dict[str, Any]) -> dict[str, Any]:
+    async def build_turn(payload: dict[str, Any]) -> Turn:
+        """Valida o pedido da GUI. Com `replace_id`, refaz uma mensagem do usuário (com texto novo ou o mesmo)."""
         text = str(payload.get("text") or "").strip()
+        chat = str(payload["conversation"]) if payload.get("conversation") else None
+        if chat:
+            conversation_row(chat)
+        think = payload.get("think")
+        common: dict[str, Any] = {"channel": "ui", "think": think if isinstance(think, bool) else None, "chat": chat}
+        if payload.get("replace_id") is not None:
+            place = chat or services.workspaces.active().conversation
+            original = services.conversations.message(int(payload["replace_id"]), place)
+            if original is None or original.role != "user":
+                raise HTTPException(404, "Esta mensagem não existe mais. Recarregue a conversa.")
+            attachments = [item for item in original.attachments if item.get("type") in {"image", "file"}]
+            images = await asyncio.to_thread(read_images, attachments)
+            return Turn(
+                text=text or original.content, images=images, attachments=attachments, replaces=original.id, **common
+            )
         try:
             images = await asyncio.to_thread(save_images, payload.get("images"), settings.media_dir)
         except ImageError as exc:
@@ -360,23 +440,58 @@ def create_app(
         files = chat_files(payload.get("files"))
         if not text and not images and not files:
             raise HTTPException(400, "Mensagem vazia.")
-        blank = NO_IMAGE_TEXT if images else NO_FILE_TEXT
-        think = payload.get("think")
+        return Turn(
+            text=text or (NO_IMAGE_TEXT if images else NO_FILE_TEXT),
+            images=[image.b64 for image in images],
+            attachments=[{"type": "image", "path": str(i.path), "mime": i.mime} for i in images] + files,
+            **common,
+        )
+
+    @app.post("/api/chat", response_model=None)
+    async def chat(payload: dict[str, Any]) -> dict[str, Any] | StreamingResponse:
+        turn = await build_turn(payload)
         speak = payload.get("speak")
-        with run_scope(new_run_id()):  # a fala herda o run_id do turno (mesma execução no Monitor)
-            reply = await agent.handle(
-                Turn(
-                    channel="ui",
-                    text=text or blank,
-                    images=[image.b64 for image in images],
-                    attachments=[{"type": "image", "path": str(i.path), "mime": i.mime} for i in images] + files,
-                    think=think if isinstance(think, bool) else None,
-                )
-            )
+
+        async def answer() -> dict[str, Any]:
+            reply = await agent.handle(turn)
             wants = speak if isinstance(speak, bool) else speak_preference()
-            if wants and services.tts is not None and reply.text.strip():
+            if wants and not reply.stopped and services.tts is not None and reply.text.strip():
                 spawn(services.speak(reply.text, source="ui"))  # a resposta HTTP não espera a fala
-        return {"text": reply.text, "pending_action_id": reply.pending_action_id, "links": reply.links}
+            return {
+                "text": reply.text,
+                "pending_action_id": reply.pending_action_id,
+                "links": reply.links,
+                "stopped": reply.stopped,
+            }
+
+        with run_scope(new_run_id()) as run_id:  # a fala herda o run_id do turno (mesma execução no Monitor)
+            if payload.get("stream") is not True:
+                return await answer()
+            queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            queue.put_nowait({"type": "start", "run_id": run_id})
+            turn.on_text = lambda kind, text: queue.put_nowait({"type": kind, "text": text})
+
+            async def work() -> None:
+                try:
+                    queue.put_nowait({"type": "done", **await answer()})
+                except Exception as exc:
+                    log.exception("falha no turno")
+                    queue.put_nowait({"type": "error", "detail": str(exc) or type(exc).__name__})
+
+            spawn(work())  # fora da resposta HTTP: fechar a aba não derruba o turno
+
+        async def lines():
+            while True:
+                item = await queue.get()
+                yield json.dumps(item, ensure_ascii=False) + "\n"
+                if item["type"] in {"done", "error"}:
+                    return
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/chat/stop")
+    async def stop_chat(payload: dict[str, Any]) -> dict[str, bool]:
+        return {"stopped": agent.stop(str(payload.get("run_id") or "") or None)}
 
     # ------------------------------------------------------------------ Arquivos
     def file_store():

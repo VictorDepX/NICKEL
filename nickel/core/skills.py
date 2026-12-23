@@ -42,9 +42,12 @@ class ToolContext:
     links: list[str] = field(default_factory=list)
     # Workspace em uso no turno (pasta de notas, histórico). None em contextos sem workspace.
     workspace: "Workspace | None" = None
+    chat: str | None = None  # conversa avulsa da GUI; None = a contínua da área
 
     @property
     def conversation(self) -> str:
+        if self.chat:
+            return self.chat
         from nickel.core.stores import MAIN_CONVERSATION
 
         return self.workspace.conversation if self.workspace else MAIN_CONVERSATION

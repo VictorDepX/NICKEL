@@ -1,7 +1,13 @@
 """Relatório em Markdown de uma execução (run) a partir dos eventos de auditoria."""
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
+
+from nickel.core.db import parse_iso
+
+if TYPE_CHECKING:  # pragma: no cover
+    from nickel.core.stores import StoredMessage
 
 
 def fmt_ms(ms: int | float | None) -> str:
@@ -27,6 +33,19 @@ def _cell(value: Any) -> str:
 
 def _hour(at: str) -> str:
     return at[11:19] if len(at) >= 19 else at
+
+
+def render_conversation(row: dict[str, Any], messages: "list[StoredMessage]", timezone: str) -> str:
+    """Conversa avulsa em Markdown, com data e hora locais."""
+    tz = ZoneInfo(timezone)
+    parts = [f"# {row['title'] or 'Conversa'}"]
+    for message in messages:
+        who = "Você" if message.role == "user" else "NICKEL"
+        when = parse_iso(message.created_at).astimezone(tz).strftime("%d/%m/%Y %H:%M")
+        files = [str(item.get("name") or "imagem") for item in message.attachments if item.get("type") in {"image", "file"}]
+        attached = f"\n\n*Anexos: {', '.join(files)}*" if files else ""
+        parts.append(f"**{who}** · {when}{attached}\n\n{message.content}")
+    return "\n\n".join(parts) + "\n"
 
 
 def render_run_report(events: list[dict[str, Any]]) -> str:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -20,6 +21,14 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation, id);
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY,
+    workspace TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS pending_actions (
     id TEXT PRIMARY KEY,
@@ -92,6 +101,12 @@ CREATE TABLE IF NOT EXISTS processed_inbound (
 """
 
 
+def fold(text: str | None) -> str:
+    """Minúsculas e sem acentos, para a busca no histórico."""
+    decomposed = unicodedata.normalize("NFKD", (text or "").lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -116,6 +131,7 @@ class Database:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("fold", 1, fold, deterministic=True)
         with self._lock:
             if str(path) != ":memory:":
                 self._conn.execute("PRAGMA journal_mode=WAL")
@@ -135,6 +151,9 @@ class Database:
             self._conn.execute("ALTER TABLE memory ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         if "last_used_at" not in cols:
             self._conn.execute("ALTER TABLE memory ADD COLUMN last_used_at TEXT")
+        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(messages)").fetchall()}
+        if "hidden" not in cols:  # versões trocadas por "Repetir" ou "Editar": saem da tela e do contexto
+            self._conn.execute("ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_run ON audit(run_id)")
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> int:

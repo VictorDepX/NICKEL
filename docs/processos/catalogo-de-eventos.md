@@ -11,7 +11,7 @@ Esta página lista os tipos (`kind`), seus estados, os campos de `detail` e o m�
 | --- | --- | --- | --- | --- |
 | `confirmation` | Ciclo de confirmação de ações sensíveis. | `requested`, `confirmed`, `cancelled`, `dropped` | `id`, `channel` | `nickel/core/agent.py` |
 | `index` | Índice de busca (notas, arquivos e memória): atualização, download do modelo de embeddings e vetores. | `updated`, `downloading`, `ready`, `error` | `changed`, `removed`, `notes`, `chunks`, `pending`, `embedded`, `detail` | `nickel/core/library.py` |
-| `llm` | Chamadas ao modelo de linguagem. | `start`, `done`, `error` | `step`, `model`, `backend`, `requested_backend`, `think`, `duration_ms`, `prompt_tokens`, `completion_tokens`, `tokens_per_second`, `tool_calls`, `detail` | `nickel/core/agent.py` |
+| `llm` | Chamadas ao modelo de linguagem. | `start`, `done`, `error` | `step`, `model`, `backend`, `requested_backend`, `think`, `duration_ms`, `prompt_tokens`, `completion_tokens`, `tokens_per_second`, `tool_calls`, `stopped`, `detail` | `nickel/core/agent.py` |
 | `model` | Ciclo do modelo local: ligar, voltar do repouso e desligar; `yielded` = saiu da memória para um vídeo renderizar. | `starting`, `waking`, `ready`, `stopped`, `yielded`, `error` | `port`, `vision`, `detail` | `nickel/core/llama_runtime.py` |
 | `oauth` | Conexão de contas externas via OAuth (Google, Spotify). | `connected` | - | `nickel/app.py` |
 | `outbound` | Envio de mensagens proativas por um canal. | `ok`, `undelivered` | `text` | `nickel/core/outbound.py` |
@@ -22,7 +22,7 @@ Esta página lista os tipos (`kind`), seus estados, os campos de `detail` e o m�
 | `system` | Ciclo de vida e saúde do sistema. | `startup`, `shutdown`, `health` | `version`, `llm`, `workspace_count`, `whatsapp`, `google`, `spotify`, `obsidian`, `voice` | `nickel/app.py` |
 | `tool` | Execução de ferramentas pelo agente. | `start`, `ok`, `error` | `arguments`, `summary`, `detail` | `nickel/core/agent.py` |
 | `tts` | Fala (síntese e reprodução) de uma resposta: GUI, voz, botão Ouvir e nota de voz do WhatsApp; `skipped` = nota de voz pulada porque já havia uma fala. | `start`, `done`, `error`, `skipped` | `source`, `chars`, `provider`, `voice`, `interrupted`, `detail` | `nickel/services.py` |
-| `turn` | Ciclo completo de um turno de conversa; `queued` = esperando outro turno terminar. | `queued`, `start`, `done`, `error` | `channel`, `workspace`, `chars`, `duration_ms`, `steps`, `reply_chars`, `detail` | `nickel/core/agent.py` |
+| `turn` | Ciclo completo de um turno de conversa; `queued` = esperando outro turno terminar. | `queued`, `start`, `done`, `error` | `channel`, `workspace`, `chat`, `chars`, `duration_ms`, `steps`, `reply_chars`, `detail` | `nickel/core/agent.py` |
 | `voice` | Estados do pipeline de voz. | `listening`, `transcribing`, `thinking`, `speaking`, `idle`, `error` | `chars`, `detail` | `nickel/channels/voice.py` |
 | `whatsapp` | Mensagens recebidas e respondidas pelo canal WhatsApp. | `received`, `replied`, `error` | `type`, `id`, `chars`, `voice`, `detail` | `nickel/channels/whatsapp.py` |
 

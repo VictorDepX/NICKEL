@@ -21,7 +21,7 @@ from nickel.core.llm import LLMError
 from nickel.core.persona import build_system_prompt, memory_block, now_stamp
 from nickel.core.reasoning import ReasoningTracker
 from nickel.core.skills import ToolContext, ToolRegistry, ToolResult, validate_arguments
-from nickel.core.stores import PendingAction, StoredMessage
+from nickel.core.stores import MAIN_CONVERSATION, PendingAction, StoredMessage
 from nickel.core.tokens import estimate_tokens
 from nickel.core.trace import current_run_id, new_run_id, run_scope
 from nickel.core.workspaces import Resolution, Workspace
@@ -196,6 +196,9 @@ class Turn:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     last_audio_path: Path | None = None
     think: bool | None = None  # sobrescreve `think` nas opções do LLM quando definido
+    chat: str | None = None  # conversa avulsa da GUI; None = a contínua da área ativa
+    replaces: int | None = None  # mensagem do usuário refeita: ela e as seguintes saem do histórico
+    on_text: Callable[[str, str], None] | None = None  # ("delta", texto) | ("reset", ""): a resposta ao vivo
 
 
 def stable_window(recent: list[Any], total: int, limit: int) -> list[Any]:
@@ -267,6 +270,14 @@ class AgentReply:
     pending_action_id: str | None = None
     links: list[str] = field(default_factory=list)
     tools: list[dict[str, Any]] = field(default_factory=list)
+    stopped: bool = False
+
+
+STOPPED = "(interrompido)"
+
+
+class _Stopped(Exception):
+    """O usuário mandou parar enquanto o NICKEL esperava o modelo."""
 
 
 @dataclass
@@ -286,6 +297,7 @@ class Agent:
         self.services = services
         self.registry = registry
         self._lock = asyncio.Lock()
+        self._stops: dict[str, asyncio.Event] = {}  # run_id → pedido de parar
 
     # ---------------------------------------------------------------- entrada
     @property
@@ -293,11 +305,44 @@ class Agent:
         return self._lock.locked()
 
     async def handle(self, turn: Turn) -> AgentReply:
-        with run_scope(current_run_id.get() or new_run_id()):
+        run_id = current_run_id.get() or new_run_id()
+        self._stops[run_id] = asyncio.Event()
+        try:
+            return await self._queue(turn, run_id)
+        finally:
+            del self._stops[run_id]
+
+    def stop(self, run_id: str | None = None) -> bool:
+        """Interrompe o turno `run_id` (ou todos). O texto já escrito vira a resposta."""
+        events = [self._stops[run_id]] if run_id in self._stops else list(self._stops.values()) if run_id is None else []
+        for event in events:
+            event.set()
+        return bool(events)
+
+    async def _unless_stopped(self, work: Awaitable[Any]) -> Any:
+        """Espera `work`, ou levanta `_Stopped` se o usuário mandar parar antes."""
+        event = self._stops.get(current_run_id.get() or "")
+        if event is None:
+            return await work
+        task = asyncio.ensure_future(work)
+        stop = asyncio.ensure_future(event.wait())
+        try:
+            await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if task.done():
+                return task.result()
+            raise _Stopped
+        finally:
+            stop.cancel()
+            if not task.done():  # também quando o próprio turno é cancelado
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _queue(self, turn: Turn, run_id: str) -> AgentReply:
+        with run_scope(run_id):
             if self.busy:  # um modelo só: os turnos rodam um por vez, e a GUI mostra "na fila"
                 self.services.audit.record("turn", turn.channel, "queued", {"channel": turn.channel})
             async with self._lock:
-                return await self._traced(turn.channel, len(turn.text), lambda stats: self._handle(turn, stats))
+                return await self._traced(turn.channel, len(turn.text), lambda stats: self._handle(turn, stats), turn.chat)
 
     async def confirm(self, action_id: str, channel: str = "ui") -> AgentReply:
         async with self._lock:
@@ -308,7 +353,7 @@ class Agent:
             return await self._traced(channel, 0, lambda stats: self._cancel(action_id, channel))
 
     async def _handle(self, turn: Turn, stats: _TurnStats) -> AgentReply:
-        route = self.services.workspaces.resolve(turn.text)
+        route = self._route(turn)
         workspace = route.workspace
         self.services.audit.record(
             "route",
@@ -327,7 +372,9 @@ class Agent:
             self._drop_pending(channel=turn.channel)
 
         store = self.services.conversations
-        conversation = workspace.conversation
+        conversation = turn.chat or workspace.conversation
+        if turn.replaces is not None:
+            store.hide_from(turn.replaces, conversation)
         limit = workspace.history or self.services.settings.agent_history_messages
         history = stable_window(store.recent(limit, conversation), store.count(conversation), limit)
         store.add(
@@ -338,16 +385,16 @@ class Agent:
             conversation=conversation,
         )
 
-        pending = self.services.pending.current()
+        pending = self.services.pending.current(turn.chat or MAIN_CONVERSATION)
         if pending:
             decision = classify_confirmation(turn.text)
             if decision == "yes":
                 reply = await self._execute_pending(pending, turn.channel, workspace)
-                return self._finish(reply, turn.channel, workspace)
+                return self._finish(reply, turn.channel, workspace, turn.chat)
             if decision == "no":
                 self.services.pending.resolve(pending.id, "cancelled")
                 self.services.audit.record("confirmation", pending.tool, "cancelled", {"id": pending.id})
-                return self._finish(AgentReply(text="Cancelado."), turn.channel, workspace)
+                return self._finish(AgentReply(text="Cancelado."), turn.channel, workspace, turn.chat)
             # Mensagem nova não é consentimento: a ação pendente cai.
             self.services.pending.resolve(pending.id, "dropped")
             self.services.audit.record("confirmation", pending.tool, "dropped", {"id": pending.id})
@@ -355,15 +402,30 @@ class Agent:
         reply = await self._run_llm(turn, history, workspace, stats)
         if route.auto:
             reply.text = f"↪ {workspace.name}\n{reply.text}"
-        return self._finish(reply, turn.channel, workspace)
+        return self._finish(reply, turn.channel, workspace, turn.chat)
+
+    def _route(self, turn: Turn) -> Resolution:
+        """Uma conversa avulsa fica na área em que nasceu, sem comandos de troca."""
+        if turn.chat is None:
+            return self.services.workspaces.resolve(turn.text)
+        self.services.workspaces.refresh()
+        row = self.services.conversations.get(turn.chat) or {}
+        workspace = self.services.workspaces.get(row.get("workspace") or "") or self.services.workspaces.default
+        return Resolution(workspace, turn.text)
+
+    def _pending_place(self, pending: PendingAction) -> tuple[Workspace, str | None]:
+        """Área e conversa avulsa (se houver) em que a ação foi pedida."""
+        if pending.conversation == MAIN_CONVERSATION:
+            return self.services.workspaces.active(), None
+        return self._route(Turn(channel="ui", text="", chat=pending.conversation)).workspace, pending.conversation
 
     async def _confirm(self, action_id: str, channel: str) -> AgentReply:
         pending = self.services.pending.get(action_id)
         if not pending or pending.status != "pending":
             return AgentReply(text="Essa ação não está mais pendente.")
-        workspace = self.services.workspaces.active()
+        workspace, chat = self._pending_place(pending)
         reply = await self._execute_pending(pending, channel, workspace)
-        return self._finish(reply, channel, workspace)
+        return self._finish(reply, channel, workspace, chat)
 
     async def _cancel(self, action_id: str, channel: str) -> AgentReply:
         pending = self.services.pending.get(action_id)
@@ -371,13 +433,11 @@ class Agent:
             return AgentReply(text="Essa ação não está mais pendente.")
         self.services.pending.resolve(action_id, "cancelled")
         self.services.audit.record("confirmation", pending.tool, "cancelled", {"id": action_id})
-        return self._finish(
-            AgentReply(text=f"Cancelado: {pending.summary}."), channel, self.services.workspaces.active()
-        )
+        return self._finish(AgentReply(text=f"Cancelado: {pending.summary}."), channel, *self._pending_place(pending))
 
     # ---------------------------------------------------------------- internos
     async def _traced(
-        self, channel: str, chars: int, body: Callable[[_TurnStats], Awaitable[AgentReply]]
+        self, channel: str, chars: int, body: Callable[[_TurnStats], Awaitable[AgentReply]], chat: str | None = None
     ) -> AgentReply:
         """Roda um turno num `run_scope` (reaproveita o do chamador, se houver), entre `turn/start` e `turn/done` (ou `turn/error`)."""
         audit = self.services.audit
@@ -388,7 +448,7 @@ class Agent:
                 "turn",
                 channel,
                 "start",
-                {"channel": channel, "workspace": self.services.workspaces.active().id, "chars": chars},
+                {"channel": channel, "workspace": self.services.workspaces.active().id, "chars": chars} | ({"chat": chat} if chat else {}),
             )
             try:
                 reply = await body(stats)
@@ -426,19 +486,24 @@ class Agent:
             self.services.pending.resolve(pending.id, "dropped")
             self.services.audit.record("confirmation", pending.tool, "dropped", {"id": pending.id, "channel": channel})
 
-    def _finish(self, reply: AgentReply, channel: str, workspace: Workspace) -> AgentReply:
+    def _finish(self, reply: AgentReply, channel: str, workspace: Workspace, chat: str | None = None) -> AgentReply:
         attachments: list[dict[str, Any]] = []
         if reply.tools:
             attachments.append({"type": "tools", "items": reply.tools})
         if reply.pending_action_id:
             attachments.append({"type": "pending", "id": reply.pending_action_id})
         self.services.conversations.add(
-            "assistant", reply.text, channel=channel, attachments=attachments, conversation=workspace.conversation
+            "assistant", reply.text, channel=channel, attachments=attachments, conversation=chat or workspace.conversation
         )
         return reply
 
     def _context(
-        self, channel: str, user_text: str, audio: Path | None = None, workspace: Workspace | None = None
+        self,
+        channel: str,
+        user_text: str,
+        audio: Path | None = None,
+        workspace: Workspace | None = None,
+        chat: str | None = None,
     ) -> ToolContext:
         return ToolContext(
             channel=channel,
@@ -446,6 +511,7 @@ class Agent:
             services=self.services,
             last_audio_path=audio,
             workspace=workspace,
+            chat=chat,
         )
 
     async def _run_tool(self, name: str, ctx: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -469,7 +535,7 @@ class Agent:
         return result
 
     async def _execute_pending(self, pending: PendingAction, channel: str, workspace: Workspace) -> AgentReply:
-        ctx = self._context(channel, "", workspace=workspace)
+        ctx = self._context(channel, "", workspace=workspace, chat=self._pending_place(pending)[1])
         result = await self._run_tool(pending.tool, ctx, pending.arguments)
         self.services.pending.resolve(pending.id, "confirmed" if result.ok else "failed", result.data)
         self.services.audit.record("confirmation", pending.tool, "confirmed", {"id": pending.id})
@@ -625,7 +691,9 @@ class Agent:
         waking = False
         if not cloud:
             try:
-                waking = await self._prepare_model(vision=bool(turn.images)) == "sleeping"
+                waking = await self._unless_stopped(self._prepare_model(vision=bool(turn.images))) == "sleeping"
+            except _Stopped:
+                return AgentReply(text=STOPPED, stopped=True)
             except LlamaError as exc:
                 stats.error = str(exc)
                 return AgentReply(text=f"Não consegui ligar o modelo local ({exc}).")
@@ -675,7 +743,7 @@ class Agent:
                 "files": [item["name"] for item in turn.attachments if item.get("type") == "file"],
             },
         )
-        ctx = self._context(turn.channel, turn.text, turn.last_audio_path, workspace)
+        ctx = self._context(turn.channel, turn.text, turn.last_audio_path, workspace, turn.chat)
         executed: list[dict[str, Any]] = []
         model = (settings.llm_cloud_model or settings.llm_model) if cloud else settings.llm_model
         backend = "cloud" if cloud else "local"
@@ -704,14 +772,29 @@ class Agent:
             if limit:
                 shorten_results(messages, limit)
             tracker = ReasoningTracker(self.services.audit, step=step, tool_names=tool_names) if stream else None
-            call_extra = {**extra, "on_delta": tracker.feed} if tracker is not None else extra
+            written: list[str] = []
+            if turn.on_text is not None:
+                turn.on_text("reset", "")  # o texto de um passo anterior não faz parte da resposta final
+
+            def on_delta(kind: str, text: str) -> None:
+                tracker.feed(kind, text)
+                if kind == "content" and text:
+                    written.append(text)
+                    if turn.on_text is not None:
+                        turn.on_text("delta", text)
+
+            call_extra = {**extra, "on_delta": on_delta} if tracker is not None else extra
             started = time.monotonic()
             try:
                 try:
-                    reply = await llm.chat(messages, tools, **call_extra)
+                    reply = await self._unless_stopped(llm.chat(messages, tools, **call_extra))
                 finally:  # o raciocínio parcial fecha também quando a chamada falha
                     if tracker is not None:
                         tracker.finish()
+            except _Stopped:
+                self.services.audit.record("llm", model, "done", {"step": step, "stopped": True}, duration_ms=_elapsed_ms(started))
+                text = strip_fake_action_marker("".join(written)).strip()
+                return AgentReply(text=f"{text}\n\n{STOPPED}" if text else STOPPED, tools=executed, links=ctx.links, stopped=True)
             except LLMError as exc:
                 self.services.audit.record(
                     "llm", model, "error", {"step": step, "detail": str(exc)}, duration_ms=_elapsed_ms(started)
@@ -781,7 +864,9 @@ class Agent:
                         result = ToolResult.fail("Argumentos inválidos: " + "; ".join(errors))
                     elif tool.confirm:
                         summary = tool.confirmation_text(arguments)
-                        pending = self.services.pending.create(tool.name, arguments, summary, channel=turn.channel)
+                        pending = self.services.pending.create(
+                            tool.name, arguments, summary, channel=turn.channel, conversation=turn.chat or MAIN_CONVERSATION
+                        )
                         self.services.audit.record("confirmation", tool.name, "requested", {"id": pending.id})
                         return AgentReply(
                             text=f"Confirma: {summary}? Responda sim ou não.",

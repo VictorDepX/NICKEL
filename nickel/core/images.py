@@ -8,6 +8,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 MAX_IMAGES = 4
 MAX_BYTES = 8 * 1024 * 1024
@@ -78,3 +79,15 @@ def media_file(name: str, media_dir: Path) -> Path | None:
         return None
     path = media_dir / name
     return path if path.is_file() else None
+
+
+def read_images(attachments: list[dict[str, Any]]) -> list[str]:
+    """Base64 das imagens de uma mensagem gravada. As apagadas (30 dias) ficam de fora."""
+    found = []
+    for item in attachments:
+        if item.get("type") == "image" and item.get("path"):
+            try:
+                found.append(base64.b64encode(Path(item["path"]).read_bytes()).decode())
+            except OSError:
+                continue
+    return found
