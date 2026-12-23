@@ -1,8 +1,11 @@
-"""Informações do host usadas pelo `nickel doctor`."""
+"""Informações do host e controle de processos (`nickel up/down/doctor` e o gerenciador do modelo)."""
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+
+import psutil
 
 _ASSET_TAG = Path("/sys/class/dmi/id/chassis_asset_tag")
 _MEMINFO = Path("/proc/meminfo")
@@ -32,3 +35,40 @@ def memory_used_percent(meminfo: str | None = None) -> float | None:
     if not total or available is None:
         return None
     return 100.0 * (total - available) / total
+
+
+# ---------------------------------------------------------------- processos
+# Sem isto, cada processo filho de um servidor sem console abre uma janela preta no Windows.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def listener(port: int) -> psutil.Process | None:
+    """Processo que escuta em `port`, ou None (também quando o sistema não deixa ver o dono)."""
+    try:
+        for connection in psutil.net_connections(kind="tcp"):
+            if connection.status == psutil.CONN_LISTEN and connection.laddr.port == port and connection.pid:
+                return psutil.Process(connection.pid)
+    except psutil.Error:
+        pass
+    return None
+
+
+def kill_tree(pid: int, timeout: float = 5.0) -> bool:
+    """Encerra um processo e os filhos. False se ele já não existia."""
+    try:
+        parent = psutil.Process(pid)
+        family = [*parent.children(recursive=True), parent]
+    except psutil.NoSuchProcess:
+        return False
+    for process in family:
+        try:
+            process.terminate()
+        except psutil.Error:
+            pass
+    _gone, alive = psutil.wait_procs(family, timeout=timeout)
+    for process in alive:
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+    return True

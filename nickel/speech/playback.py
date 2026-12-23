@@ -126,3 +126,18 @@ def stop_playback() -> None:
         return
     if _process is not None and _process.returncode is None:
         _process.terminate()
+
+
+_CUES = {"start": (880, 90), "stop": (600, 90), "error": (300, 180)}
+
+
+async def cue(name: str) -> None:
+    """Bipe curto do push-to-talk. Só no Windows: lá o atalho global não abre nenhuma janela."""
+    if sys.platform != "win32":
+        return
+    import winsound
+
+    try:
+        await asyncio.to_thread(winsound.Beep, *_CUES[name])
+    except (RuntimeError, OSError):
+        log.debug("Sem bipe: saída de áudio indisponível.")

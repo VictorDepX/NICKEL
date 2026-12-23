@@ -68,6 +68,7 @@ class ReminderService:
     def __init__(self, services: "Services") -> None:
         self.services = services
         self.tz = ZoneInfo(services.settings.timezone)
+        self._speech: set[asyncio.Task] = set()  # referência às falas em segundo plano
 
     async def create(self, text: str, when: datetime, repeat: str = "none") -> dict[str, Any]:
         while repeat != "none" and when <= utcnow():
@@ -105,6 +106,35 @@ class ReminderService:
             row["due_local"] = format_local(parse_iso(row["due_at"]), self.tz)
         return rows
 
+    def missed(self, days: int = 7) -> list[dict[str, Any]]:
+        """Lembretes que venceram com o NICKEL desligado e ainda não foram dispensados."""
+        rows = self.services.db.query(
+            "SELECT * FROM reminders WHERE status = 'missed' AND due_at >= ? ORDER BY due_at DESC",
+            (iso(utcnow() - timedelta(days=days)),),
+        )
+        for row in rows:
+            row["due_local"] = format_local(parse_iso(row["due_at"]), self.tz)
+        return rows
+
+    def dismiss(self, reminder_id: int) -> bool:
+        return bool(
+            self.services.db.delete(
+                "UPDATE reminders SET status = 'dismissed' WHERE id = ? AND status = 'missed'", (reminder_id,)
+            )
+        )
+
+    @staticmethod
+    def _event(row: dict[str, Any]) -> dict[str, Any]:
+        return {"id": row["id"], "text": row["text"], "due": row["due_at"]}
+
+    def _say(self, text: str) -> None:
+        """Fala o lembrete em segundo plano, sem cortar uma fala em curso."""
+        services = self.services
+        if services.settings.reminder_speak and services.tts is not None and not services.speaking():
+            task = asyncio.create_task(services.speak(text, source="reminder"))
+            self._speech.add(task)
+            task.add_done_callback(self._speech.discard)
+
     async def cancel(self, reminder_id: int) -> dict[str, Any] | None:
         db = self.services.db
         row = db.query_one("SELECT * FROM reminders WHERE id = ? AND status = 'scheduled'", (reminder_id,))
@@ -129,14 +159,20 @@ class ReminderService:
             late = now - due
             repeat = row["repeat"]
             if late > grace:
+                self.services.audit.record("reminder", str(row["id"]), "missed", self._event(row))
                 if repeat == "none":
                     db.execute("UPDATE reminders SET status = 'missed' WHERE id = ?", (row["id"],))
+                    await self.services.outbound.notify(
+                        f"Lembrete perdido: {row['text']} (era {format_local(due, self.tz)})"
+                    )
                     continue
             else:
                 suffix = f" (atrasado; era {due.astimezone(self.tz).strftime('%H:%M')})" if late > timedelta(minutes=2) else ""
                 if not await self.services.outbound.notify(f"Lembrete: {row['text']}{suffix}"):
                     continue  # nenhum canal entregou; tenta de novo no próximo ciclo
                 delivered.append(row["id"])
+                self.services.audit.record("reminder", str(row["id"]), "delivered", self._event(row))
+                self._say(f"Lembrete: {row['text']}.")
             if repeat == "none":
                 db.execute(
                     "UPDATE reminders SET status = 'delivered', delivered_at = ? WHERE id = ?", (iso(now), row["id"])

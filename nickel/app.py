@@ -8,20 +8,24 @@ import json
 import logging
 import threading
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from nickel.channels.hotkey import GlobalHotkey
 from nickel.channels.voice import VoiceController
 from nickel.channels.whatsapp import WhatsAppChannel, prune_media
 from nickel.config import Settings, load_settings
-from nickel.core.agent import Agent, Turn
+from nickel.core.agent import NO_IMAGE_TEXT, Agent, Turn
 from nickel.core.connectors import build_connectors
 from nickel.core.db import utcnow
 from nickel.core.events import CATALOG, PHASE_LABELS, PHASES
+from nickel.core.images import MIMES, ImageError, media_file, save_images
+from nickel.core.llama_runtime import LlamaError
 from nickel.core.report import render_run_report
 from nickel.core.trace import new_run_id, run_scope
 from nickel.core.skills import ToolRegistry
@@ -51,6 +55,26 @@ def _int_or_none(value: Any) -> int | None:
         return None
 
 
+def _public_attachments(attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Anexos para a GUI: a imagem vira uma URL da API, sem o caminho no disco."""
+    public = []
+    for item in attachments:
+        if item.get("type") == "image" and item.get("path"):
+            name = PureWindowsPath(str(item["path"])).name  # aceita `\\` e `/`
+            public.append({"type": "image", "mime": item.get("mime"), "url": f"/api/media/{name}"})
+        else:
+            public.append({key: value for key, value in item.items() if key != "path"})
+    return public
+
+
+def _cross_site(request: Request) -> bool:
+    """Escrita vinda de outra página: o navegador sempre manda `Origin` em POST/DELETE; CLI e bridge, não."""
+    origin = request.headers.get("origin")
+    if origin is None:
+        return request.headers.get("sec-fetch-site") == "cross-site"
+    return urlsplit(origin).netloc != request.headers.get("host")
+
+
 def _frame(event: dict[str, Any]) -> str:
     return f"id: {event['id']}\nevent: audit\ndata: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
 
@@ -69,6 +93,7 @@ def create_app(
     whatsapp = WhatsAppChannel(services, agent)
     voice = VoiceController(services, agent)
     memory_sampler = MemorySampler()
+    hotkey = GlobalHotkey(settings.voice_hotkey, lambda: spawn(voice.toggle()))
     pending_tasks: set[asyncio.Task] = set()
 
     def spawn(coro) -> None:
@@ -95,11 +120,17 @@ def create_app(
                 return {"ready": False, "detail": "BRIDGE_TOKEN ausente"}
             return await services.whatsapp.health()
 
-        llm_state, wa, tts_state = await asyncio.gather(
+        async def runtime_status() -> dict[str, Any] | None:
+            return await services.llama.status() if services.llama is not None else None
+
+        llm_state, wa, tts_state, runtime = await asyncio.gather(
             _bounded(llm_health(), {"ok": False}, timeout),
             _bounded(wa_health(), {"ready": False}, timeout),
             services.tts_status(),
+            runtime_status(),
         )
+        if runtime is not None:
+            llm_state = {**llm_state, "model": settings.llm_model, "runtime": runtime}
         vault = services.obsidian
         return {
             "llm": llm_state,
@@ -111,7 +142,12 @@ def create_app(
                 "notes_dir": settings.obsidian_notes_dir,
                 "vault": str(settings.obsidian_vault_path or ""),
             },
-            "voice": {**voice.status(), "tts": tts_state},
+            "voice": {
+                **voice.status(),
+                "tts": tts_state,
+                "hotkey": hotkey.combo if hotkey.active else None,
+                "hotkey_error": hotkey.error or None,
+            },
         }
 
     @asynccontextmanager
@@ -129,6 +165,8 @@ def create_app(
             workers.append(asyncio.create_task(memory_sampler.run(stop)))
         if background and services.stt is not None and hasattr(services.stt, "warm_up"):
             workers.append(asyncio.create_task(services.stt.warm_up()))
+        if background and voice.available:
+            await hotkey.start()
         async def announce_health() -> None:
             try:
                 services.audit.record("system", "nickel", "health", await services_snapshot(HEALTH_TIMEOUT))
@@ -164,10 +202,11 @@ def create_app(
             except Exception:
                 log.exception("falha ao parar a fala no desligamento")
             services.audit.record("system", "nickel", "shutdown")
+            hotkey.stop()
             stop.set()
             for task in workers:
                 task.cancel()
-            for client in (services.llm, services.llm_cloud, services.spotify, services.whatsapp, services.tts):
+            for client in (services.llm, services.llm_cloud, services.llama, services.spotify, services.whatsapp, services.tts):
                 if client is not None and hasattr(client, "aclose"):
                     await client.aclose()
 
@@ -180,6 +219,14 @@ def create_app(
         if request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache"
         return response
+
+    @app.middleware("http")
+    async def same_origin_writes(request: Request, call_next):
+        # Sem isto, qualquer site aberto no navegador poderia ligar o microfone ou falar com o agente.
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and _cross_site(request):
+            return JSONResponse({"detail": "Pedido de outra origem recusado."}, status_code=403)
+        return await call_next(request)
+
     app.state.services = services
     app.state.agent = agent
     app.state.registry = registry
@@ -226,7 +273,19 @@ def create_app(
         selected = services.workspaces.get(workspace) if workspace else services.workspaces.active()
         if selected is None:
             raise HTTPException(404, "Workspace inexistente.")
-        return [message.__dict__ for message in services.conversations.recent(min(limit, 300), selected.conversation)]
+        recent = services.conversations.recent(min(limit, 300), selected.conversation)
+        return [{**message.__dict__, "attachments": _public_attachments(message.attachments)} for message in recent]
+
+    @app.get("/api/media/{name}")
+    async def media(name: str) -> FileResponse:
+        path = media_file(name, settings.media_dir)
+        if path is None:
+            raise HTTPException(404, "Imagem não encontrada (as mídias são apagadas depois de 30 dias).")
+        return FileResponse(
+            path,
+            media_type=MIMES[path.suffix.lower()],
+            headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/api/workspaces")
     async def workspaces() -> dict[str, Any]:
@@ -264,16 +323,54 @@ def create_app(
     @app.post("/api/chat")
     async def chat(payload: dict[str, Any]) -> dict[str, Any]:
         text = str(payload.get("text") or "").strip()
-        if not text:
+        try:
+            images = await asyncio.to_thread(save_images, payload.get("images"), settings.media_dir)
+        except ImageError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not text and not images:
             raise HTTPException(400, "Mensagem vazia.")
         think = payload.get("think")
         speak = payload.get("speak")
         with run_scope(new_run_id()):  # a fala herda o run_id do turno (mesma execução no Monitor)
-            reply = await agent.handle(Turn(channel="ui", text=text, think=think if isinstance(think, bool) else None))
+            reply = await agent.handle(
+                Turn(
+                    channel="ui",
+                    text=text or NO_IMAGE_TEXT,
+                    images=[image.b64 for image in images],
+                    attachments=[{"type": "image", "path": str(i.path), "mime": i.mime} for i in images],
+                    think=think if isinstance(think, bool) else None,
+                )
+            )
             wants = speak if isinstance(speak, bool) else speak_preference()
             if wants and services.tts is not None and reply.text.strip():
                 spawn(services.speak(reply.text, source="ui"))  # a resposta HTTP não espera a fala
         return {"text": reply.text, "pending_action_id": reply.pending_action_id, "links": reply.links}
+
+    # ------------------------------------------------------------------ Modelo local
+    def managed_llama():
+        if services.llama is None:
+            raise HTTPException(409, "O NICKEL não controla o modelo nesta instalação.")
+        return services.llama
+
+    @app.post("/api/model/start", status_code=202)
+    async def model_start() -> dict[str, bool]:
+        runtime = managed_llama()
+
+        async def warm() -> None:
+            try:
+                await runtime.warm()
+            except LlamaError as exc:  # já auditado; a GUI mostra o evento
+                log.warning("Falha ao ligar o modelo: %s", exc)
+
+        spawn(warm())  # a carga leva ~25 s; o andamento sai em `model/*`
+        return {"accepted": True}
+
+    @app.post("/api/model/stop")
+    async def model_stop() -> dict[str, bool]:
+        runtime = managed_llama()
+        if agent.busy:
+            raise HTTPException(409, "O modelo está respondendo. Tente de novo quando ele terminar.")
+        return {"stopped": await runtime.stop()}
 
     # ------------------------------------------------------------------ Preferências e fala
     @app.get("/api/preferences")
@@ -322,6 +419,16 @@ def create_app(
     @app.get("/api/reminders")
     async def reminders() -> list[dict[str, Any]]:
         return services.reminders.upcoming(50)
+
+    @app.get("/api/reminders/missed")
+    async def missed_reminders() -> list[dict[str, Any]]:
+        return services.reminders.missed()
+
+    @app.post("/api/reminders/{reminder_id}/dismiss")
+    async def dismiss_reminder(reminder_id: int) -> dict[str, Any]:
+        if not services.reminders.dismiss(reminder_id):
+            raise HTTPException(404, "Lembrete não encontrado.")
+        return {"dismissed": reminder_id}
 
     @app.post("/api/reminders", status_code=201)
     async def create_reminder(request: Request) -> dict[str, Any]:

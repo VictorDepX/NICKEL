@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nickel"
 version = "2.0.0"
-description = "Assistente pessoal local: Qwen via Ollama, voz, WhatsApp e skills."
+description = "Assistente pessoal local: Gemma 4 via llama.cpp, voz, fotos, WhatsApp e skills."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -54,7 +54,7 @@ nickel = "nickel.cli:main"
 include = ["nickel*"]
 
 [tool.setuptools.package-data]
-"nickel.ui" = ["static/*"]
+"nickel.ui" = ["static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

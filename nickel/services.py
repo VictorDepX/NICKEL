@@ -57,6 +57,7 @@ class Services:
     state: StateStore | None = None
     workspaces: WorkspaceManager | None = None
     llm_cloud: LLMClient | None = None
+    llama: Any = None  # LlamaRuntime quando o NICKEL cuida do llama-server local
     google: Any = None
     gmail: Any = None
     calendar: Any = None
@@ -272,6 +273,7 @@ def resolve_tts_provider(settings: Settings) -> str | None:
 
 def build_services(settings: Settings, llm: LLMClient | None = None) -> Services:
     from nickel.channels.whatsapp import WhatsAppClient
+    from nickel.core.llama_runtime import LlamaRuntime
     from nickel.core.outbound import Outbound
     from nickel.integrations.google import CalendarService, GmailService, GoogleAuth
     from nickel.integrations.music import MusicFinder
@@ -281,6 +283,7 @@ def build_services(settings: Settings, llm: LLMClient | None = None) -> Services
 
     services = Services.core(settings, llm or make_llm(settings))
     services.llm_cloud = make_cloud_llm(settings)
+    services.llama = LlamaRuntime.from_settings(settings, services.audit)
 
     services.google = GoogleAuth(settings, services.tokens)
     services.gmail = GmailService(services.google)

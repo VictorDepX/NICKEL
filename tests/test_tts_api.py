@@ -256,7 +256,7 @@ def test_voice_session_notifies_when_speech_fails(services, llm):
     voice = _voice(services, llm, stt=FakeSTT(), tts=FakeSpeaker(fail=RuntimeError("VoiceStudio caiu")))
     notes: list[str] = []
 
-    async def notify(body: str) -> None:
+    def notify(body: str) -> None:
         notes.append(body)
 
     voice._notify = notify

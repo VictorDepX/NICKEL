@@ -9,6 +9,12 @@ from __future__ import annotations
 
 from typing import Any
 
+_MODEL_STATE = {
+    "ready": "carregado na memória",
+    "starting": "carregando",
+    "sleeping": "em repouso; volta no próximo pedido",
+    "off": "desligado; liga no próximo pedido",
+}
 UNCONFIGURED = {"disabled", "needs_configuration"}
 
 
@@ -38,7 +44,12 @@ def build_connectors(snapshot: dict[str, Any], *, whatsapp: bool, music: bool, r
 
     connectors: list[dict[str, Any]] = []
     llm_ok = bool(llm.get("ok")) and llm.get("model_present", True) is not False
-    connectors.append(_item("llm", f"Modelo {llm.get('model') or ''}".strip(), "ok" if llm_ok else "bad", str(llm.get("detail") or "")))
+    llm_name = f"Modelo {llm.get('model') or ''}".strip()
+    runtime = llm.get("runtime")
+    if runtime:  # o NICKEL liga o modelo sozinho: desligado não é defeito
+        connectors.append(_item("llm", llm_name, "ok", _MODEL_STATE.get(runtime.get("state"), "")))
+    else:
+        connectors.append(_item("llm", llm_name, "ok" if llm_ok else "bad", str(llm.get("detail") or "")))
     if tts.get("provider"):
         connectors.append(_item("tts", f"Voz ({tts['provider']})", "ok" if tts.get("ok") else "bad", str(tts.get("detail") or "")))
     if voice.get("stt"):

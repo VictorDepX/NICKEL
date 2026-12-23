@@ -1,0 +1,143 @@
+"""Gerenciador do llama-server: estados, partida, repouso e encerramento."""
+
+from __future__ import annotations
+
+import socket
+import sys
+import textwrap
+
+import httpx
+import pytest
+
+from conftest import run
+from nickel.config import Settings
+from nickel.core.db import Database
+from nickel.core.llama_runtime import LlamaError, LlamaRuntime, start_command
+from nickel.core.stores import AuditLog
+
+FAKE_SERVER = textwrap.dedent(
+    """
+    import json, sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = {"/health": {"status": "ok"}, "/props": {"is_sleeping": False, "modalities": {"vision": True}}}[self.path]
+            data = json.dumps(body).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers()
+            self.wfile.write(data)
+        def log_message(self, *a): pass
+    HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """
+)
+
+
+def _settings(tmp_path, **changes) -> Settings:
+    base = dict(
+        data_dir=tmp_path / "data", llm_provider="llamacpp", llm_base_url="http://127.0.0.1:8081/v1", llm_model="gemma"
+    )
+    return Settings(**{**base, **changes})
+
+
+def _audit() -> AuditLog:
+    return AuditLog(Database(":memory:"))
+
+
+def _statuses(audit: AuditLog) -> list[str]:
+    return [event["status"] for event in reversed(audit.recent(20)) if event["kind"] == "model"]
+
+
+def _runtime(tmp_path, handler, **changes) -> LlamaRuntime:
+    return LlamaRuntime(_settings(tmp_path, **changes), _audit(), command=["x"], transport=httpx.MockTransport(handler))
+
+
+def _responses(*, sleeping=False, vision=True, health=200):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(health, json={})
+        return httpx.Response(200, json={"is_sleeping": sleeping, "modalities": {"vision": vision}})
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    ("handler", "expected"),
+    [(_responses(), "ready"), (_responses(sleeping=True), "sleeping"), (_responses(health=503), "starting")],
+)
+def test_state_from_the_server(tmp_path, handler, expected):
+    runtime = _runtime(tmp_path, handler)
+    assert run(runtime.state()) == expected
+
+
+def test_state_off_and_vision(tmp_path):
+    def refused(request):
+        raise httpx.ConnectError("recusado")
+
+    assert run(_runtime(tmp_path, refused).state()) == "off"
+    runtime = _runtime(tmp_path, _responses(vision=False))
+    assert runtime.vision is None
+    run(runtime.state())
+    assert runtime.vision is False
+
+
+def test_running_server_is_reused_without_spawning(tmp_path):
+    runtime = _runtime(tmp_path, _responses(sleeping=True))
+    assert run(runtime.ensure()) == "sleeping"
+    assert _statuses(runtime.audit) == []
+
+
+def test_warm_wakes_a_sleeping_model(tmp_path):
+    asked: list[str] = []
+    answer = _responses(sleeping=True)
+
+    def handler(request):
+        asked.append(request.url.path)
+        return answer(request)
+
+    runtime = _runtime(tmp_path, handler)
+    run(runtime.warm())
+    assert "/completion" in asked
+    assert _statuses(runtime.audit) == ["waking", "ready"]
+
+
+def test_start_and_stop_a_real_process(tmp_path):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    script = tmp_path / "servidor.py"
+    script.write_text(FAKE_SERVER)
+    settings = _settings(tmp_path, llm_base_url=f"http://127.0.0.1:{port}/v1")
+    runtime = LlamaRuntime(settings, _audit(), command=[sys.executable, str(script), str(port)], start_timeout=20)
+
+    async def scenario():
+        assert await runtime.state() == "off"
+        assert await runtime.ensure() == "ready"
+        assert runtime.vision is True
+        assert await runtime.stop() is True
+        assert await runtime.state() == "off"
+        assert await runtime.stop() is False
+        await runtime.aclose()
+
+    run(scenario())
+    assert _statuses(runtime.audit) == ["starting", "ready", "stopped"]
+
+
+def test_a_server_that_dies_reports_its_last_line(tmp_path):
+    settings = _settings(tmp_path, llm_base_url="http://127.0.0.1:9/v1")
+    runtime = LlamaRuntime(settings, _audit(), command=[sys.executable, "-c", "print('modelo não encontrado'); raise SystemExit(1)"])
+    with pytest.raises(LlamaError, match="modelo não encontrado"):
+        run(runtime.ensure())
+    assert _statuses(runtime.audit) == ["starting", "error"]
+
+
+def test_start_command_only_for_a_local_llama_server(tmp_path, monkeypatch):
+    custom = {"llama_start_command": "meu-servidor --porta 1"}
+    assert start_command(_settings(tmp_path, **custom)) == ["meu-servidor", "--porta", "1"]
+    assert start_command(_settings(tmp_path, llm_provider="ollama", **custom)) is None
+    assert start_command(_settings(tmp_path, llm_base_url="http://192.168.0.9:8081/v1", **custom)) is None
+    assert start_command(_settings(tmp_path, llama_autostart=False, **custom)) is None
+
+    monkeypatch.setattr("nickel.core.llama_runtime.sys.platform", "win32")
+    command = start_command(_settings(tmp_path, llm_vision=True, llama_idle_minutes=20))
+    assert command[command.index("-Port") + 1] == "8081"  # a porta sai do LLM_BASE_URL, num lugar só
+    assert command[command.index("-IdleSeconds") + 1] == "1200"
+    assert command[-1] == "-Vision"

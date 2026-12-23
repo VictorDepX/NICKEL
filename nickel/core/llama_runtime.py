@@ -1,0 +1,220 @@
+"""Liga e desliga o `llama-server` local sob demanda.
+
+O próprio `llama-server` descarrega o modelo depois de um tempo ocioso (`--sleep-idle-seconds`) e o
+recarrega no pedido seguinte. Aqui fica só o que ele não faz: subir o processo quando não há nenhum,
+dizer em que estado está e encerrar a pedido do usuário.
+
+Estados: `off` (sem processo), `starting` (carregando), `sleeping` (processo de pé, modelo fora da
+memória), `ready` (modelo carregado).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from nickel.core.host import NO_WINDOW, kill_tree, listener
+
+if TYPE_CHECKING:  # pragma: no cover
+    from nickel.config import Settings
+    from nickel.core.stores import AuditLog
+
+log = logging.getLogger(__name__)
+
+START_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "start-llama.ps1"
+START_TIMEOUT = 240.0  # segundos: a carga leva ~25 s; com o disco frio, bem mais
+POLL = 0.5
+_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+_PROVIDERS = {"llamacpp", "llama.cpp", "llama-server"}
+
+
+class LlamaError(RuntimeError):
+    """O llama-server não subiu."""
+
+
+def start_command(settings: "Settings") -> list[str] | None:
+    """Comando que sobe o servidor, ou None quando o NICKEL não deve cuidar dele."""
+    url = urlsplit(settings.llm_base_url)
+    if settings.llm_provider.lower() not in _PROVIDERS or url.hostname not in _LOOPBACK or not settings.llama_autostart:
+        return None
+    if settings.llama_start_command:
+        return shlex.split(settings.llama_start_command)
+    if sys.platform != "win32" or not START_SCRIPT.exists():
+        return None
+    command = [
+        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(START_SCRIPT),
+        "-Port", str(url.port or 8080),
+        "-Ctx", str(settings.llm_num_ctx),
+        "-Alias", settings.llm_model,
+        "-IdleSeconds", str(max(0, settings.llama_idle_minutes) * 60),
+    ]
+    if settings.llm_vision:
+        command.append("-Vision")
+    return command
+
+
+class LlamaRuntime:
+    def __init__(
+        self,
+        settings: "Settings",
+        audit: "AuditLog",
+        *,
+        command: list[str] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        start_timeout: float = START_TIMEOUT,
+    ) -> None:
+        self.settings = settings
+        self.audit = audit
+        self.command = command if command is not None else start_command(settings)
+        self.start_timeout = start_timeout
+        url = urlsplit(settings.llm_base_url)
+        self.port = url.port or 8080
+        self.root = f"{url.scheme}://{url.netloc}"
+        self.vision: bool | None = None  # None até o servidor responder uma vez
+        self._client = httpx.AsyncClient(timeout=3.0, transport=transport)
+        self._process: subprocess.Popen | None = None
+        self._lock = asyncio.Lock()
+
+    @classmethod
+    def from_settings(cls, settings: "Settings", audit: "AuditLog") -> "LlamaRuntime | None":
+        command = start_command(settings)
+        return cls(settings, audit, command=command) if command else None
+
+    @property
+    def log_path(self) -> Path:
+        return self.settings.data_dir / "logs" / "llama.log"
+
+    async def state(self) -> str:
+        try:
+            health = await self._client.get(f"{self.root}/health")
+            if health.status_code == 503:
+                return "starting"
+            if health.status_code >= 400:
+                return "off"
+            props = await self._client.get(f"{self.root}/props")
+            data = props.json() if props.status_code < 400 else {}
+        except (httpx.HTTPError, ValueError):
+            return "starting" if self._alive() else "off"
+        modalities = data.get("modalities")
+        if isinstance(modalities, dict):
+            self.vision = bool(modalities.get("vision"))
+        return "sleeping" if data.get("is_sleeping") else "ready"
+
+    async def status(self) -> dict[str, Any]:
+        state = await self.state()
+        return {"state": state, "vision": self.vision, "idle_minutes": self.settings.llama_idle_minutes}
+
+    async def ensure(self) -> str:
+        """Garante um servidor respondendo. Devolve `ready` ou `sleeping` (o próximo pedido recarrega o modelo)."""
+        async with self._lock:  # duas mensagens juntas não sobem dois servidores
+            state = await self.state()
+            if state in {"ready", "sleeping"}:
+                return state
+            started = time.monotonic()
+            self.audit.record("model", self.settings.llm_model, "starting", {"port": self.port})
+            try:
+                if state == "off":
+                    await asyncio.to_thread(self._spawn)
+                await self._wait_ready(started)
+            except LlamaError as exc:
+                self.audit.record(
+                    "model", self.settings.llm_model, "error", {"detail": str(exc)}, duration_ms=_ms(started)
+                )
+                raise
+            self.audit.record(
+                "model", self.settings.llm_model, "ready", {"vision": self.vision}, duration_ms=_ms(started)
+            )
+            return "ready"
+
+    async def warm(self) -> None:
+        """Liga o modelo e, se ele estava em repouso, pede um token para trazê-lo de volta à memória."""
+        if await self.ensure() == "sleeping":
+            self.audit.record("model", self.settings.llm_model, "waking", {})
+            started = time.monotonic()
+            try:
+                response = await self._client.post(
+                    f"{self.root}/completion", json={"prompt": " ", "n_predict": 1}, timeout=self.start_timeout
+                )
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                detail = str(exc) or type(exc).__name__
+                self.audit.record("model", self.settings.llm_model, "error", {"detail": detail})
+                raise LlamaError(f"o modelo não voltou do repouso: {detail}") from exc
+            self.audit.record(
+                "model", self.settings.llm_model, "ready", {"vision": self.vision}, duration_ms=_ms(started)
+            )
+
+    async def stop(self) -> bool:
+        """Encerra o `llama-server` da porta configurada (e só ele). Devolve False se não havia nenhum."""
+        async with self._lock:
+            stopped = await asyncio.to_thread(self._stop)
+        if stopped:
+            self.audit.record("model", self.settings.llm_model, "stopped", {"port": self.port})
+        return stopped
+
+    async def aclose(self) -> None:
+        # O servidor fica de pé: reiniciar o NICKEL não deve recarregar 13 GB. Ocioso, ele mesmo descarrega.
+        await self._client.aclose()
+
+    # ---------------------------------------------------------------- internos
+    def _alive(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
+    def _spawn(self) -> None:
+        if self._alive():
+            return
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(self.log_path, "wb") as output:
+                self._process = subprocess.Popen(
+                    self.command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    creationflags=NO_WINDOW,
+                )
+        except OSError as exc:
+            raise LlamaError(f"não consegui iniciar o llama-server: {exc}") from exc
+
+    async def _wait_ready(self, started: float) -> None:
+        while time.monotonic() - started < self.start_timeout:
+            if await self.state() in {"ready", "sleeping"}:
+                return
+            if self._process is not None and self._process.poll() is not None:
+                raise LlamaError(f"o llama-server encerrou ao iniciar: {self._log_tail()}")
+            await asyncio.sleep(POLL)
+        raise LlamaError(f"o llama-server não ficou pronto em {self.start_timeout:.0f} s (veja {self.log_path})")
+
+    def _log_tail(self) -> str:
+        try:
+            lines = self.log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        except OSError:
+            lines = []
+        return lines[-1][:200] if lines else f"sem saída em {self.log_path}"
+
+    def _stop(self) -> bool:
+        found = listener(self.port)
+        stopped = False
+        if found is not None and "llama" in found.name().lower():
+            stopped = kill_tree(found.pid)
+        if self._alive():  # o PowerShell que lançou o servidor (ou o próprio, com LLAMA_START_COMMAND)
+            stopped = kill_tree(self._process.pid) or stopped
+            try:
+                self._process.wait(timeout=5)
+            except subprocess.TimeoutExpired:  # pragma: no cover
+                log.warning("O processo do llama-server demorou para encerrar.")
+        self._process = None
+        return stopped
+
+
+def _ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)

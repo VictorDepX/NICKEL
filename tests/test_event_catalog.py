@@ -48,7 +48,7 @@ def test_phase_for_known_and_unknown():
 def test_every_phase_value_has_a_label():
     assert set(PHASES.values()) <= set(PHASE_LABELS)
     assert set(PHASE_LABELS) == {
-        "idle", "routing", "prompting", "thinking", "answering",
+        "idle", "routing", "prompting", "loading", "thinking", "answering",
         "tool", "confirming", "listening", "transcribing", "speaking", "error",
     }
     for kind, status in list(PHASES) + list(TURN_FLOW):

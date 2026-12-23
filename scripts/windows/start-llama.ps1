@@ -5,6 +5,10 @@
   O modelo é MoE: os pesos dos experts ficam na RAM e só atenção/camadas fixas ocupam a VRAM.
   -NCpuMoe 20 (padrão) mantém na RAM os experts das 20 primeiras camadas e leva o resto para a GPU.
   Medido numa RX 6600 8 GB + 20 GB RAM: ~19 tok/s de geração e ~126 tok/s de prefill, VRAM ~7,5 GB. Use -NCpuMoe -1 (--cpu-moe) se faltar VRAM.
+  -IdleSeconds N: ocioso por N segundos, o servidor tira o modelo da memória e o recarrega no pedido seguinte.
+  -CacheRam (MiB) limita o cache de prompts; o padrão do llama-server é 8192 e ele chega a ocupar tudo.
+  -Vision carrega o mmproj na CPU: a VRAM já fica quase cheia com o modelo.
+  O NICKEL chama este script sozinho no primeiro pedido (LLAMA_AUTOSTART). Use-o à mão só para testar.
   Sem mmap é o padrão (-Mmap liga). -NoMmap ainda é aceito, mas é obsoleto e não muda nada.
 .EXAMPLE
   .\start-llama.ps1
@@ -20,6 +24,10 @@ param(
     [string]$Alias = "gemma-4-26b-a4b",
     [int]$NCpuMoe = 20,
     [int]$Threads = 0,
+    [int]$IdleSeconds = 0,
+    [int]$CacheRam = 2048,
+    [int]$Checkpoints = 8,
+    [int]$ImageTokens = 280,
     [switch]$KvQuant,
     [switch]$Mmap,
     [switch]$NoMmap  # obsoleto: sem mmap já é o padrão
@@ -42,14 +50,31 @@ $serverArgs = @(
     "--flash-attn", "on",
     "--jinja"                 # necessário para chamada de ferramentas (tool calling)
 )
+# Opções recentes: uma build antiga do llama.cpp recusaria a linha inteira por causa de uma delas.
+# No PowerShell 5.1, com "Stop", qualquer linha em stderr viraria erro fatal; daí o "Continue" só aqui.
+$ErrorActionPreference = "Continue"
+$help = (& $server.FullName --help 2>&1 | Out-String)
+$ErrorActionPreference = "Stop"
+function Add-IfSupported([string]$Flag, $Value) {
+    if ($help -match [regex]::Escape($Flag)) { $script:serverArgs += @($Flag, $Value) }
+    else { Write-Warning "$Flag não existe nesta build do llama.cpp; seguindo sem ela (get-llama.ps1 atualiza)." }
+}
+Add-IfSupported "--cache-ram" $CacheRam
+Add-IfSupported "--ctx-checkpoints" $Checkpoints
+Add-IfSupported "--cors-origins" "localhost"  # páginas de outros sites não falam com o modelo
+if ($IdleSeconds -gt 0) { Add-IfSupported "--sleep-idle-seconds" $IdleSeconds }
 if ($NCpuMoe -lt 0) { $serverArgs += "--cpu-moe" } else { $serverArgs += @("--n-cpu-moe", $NCpuMoe) }
 if ($Threads -gt 0) { $serverArgs += @("-t", $Threads) }
 if ($KvQuant) { $serverArgs += @("--cache-type-k", "q8_0", "--cache-type-v", "q8_0") }
 # Sem mmap os experts ficam residentes na RAM; com mmap o Windows pagina do disco e o prefill despenca.
 if (-not $Mmap) { $serverArgs += @("--load-mode", "none") }
 if ($Vision) {
-    if (-not (Test-Path $Mmproj)) { throw "mmproj não encontrado: $Mmproj. Rode get-model.ps1 -WithVision." }
-    $serverArgs += @("--mmproj", $Mmproj)
+    if (Test-Path $Mmproj) {
+        $serverArgs += @("--mmproj", $Mmproj, "--no-mmproj-offload")
+        Add-IfSupported "--image-max-tokens" $ImageTokens
+    } else {
+        Write-Warning "mmproj não encontrado: $Mmproj. Subindo sem visão; rode get-model.ps1 -WithVision."
+    }
 }
 
 Write-Host "llama-server: $($server.FullName)"

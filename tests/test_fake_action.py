@@ -45,6 +45,14 @@ def _fakes(services):
         "Pronto, lembrete agendado para 15h, qualquer coisa é só falar.",
         "Memória salva; se quiser, posso listar.",
         "Criei o lembrete, mas se quiser eu mudo o horário.",
+        # frases reais do Gemma 4 e do Qwen neste PC (histórico de nov/2026); aqui, ditas sem ferramenta
+        "Lembrete #2 criado: Alongar — sáb 21/11 às 15:11.",
+        "Lembrete criado para as 12:44.",
+        "Lembrete criado: Testar o Nickel às 19:54.",
+        "Lembrete #5 cancelado.",
+        "Guardado: cor favorita.",
+        "Guardei sua cor favorita.",
+        "Anotado.",
     ],
 )
 def test_claims_unexecuted_action_positives(text):
@@ -77,6 +85,15 @@ def test_claims_unexecuted_action_positives(text):
         # M-3: primeira pessoa negada
         "Nunca criei esse lembrete.",
         "Não, eu não salvei a memória.",
+        # frases reais do histórico que não afirmam ação
+        "Você tem dois lembretes agendados:\n- #2 Alongar — dom 22/11 às 10:29\n- #3 Tomar café — dom 22/11 às 11:01",
+        "Você tem um lembrete:\n#5 Testar o Nickel — qua 25/11 às 19:54.",
+        "Você não tem lembretes agendados.",
+        "O horário solicitado já passou. Informe um horário futuro.",
+        'Deseja salvar a preferência "cor favorita" como "verde"?',
+        "Sua cor favorita é verde.",
+        "Precisamos usar a ferramenta `notes_capture`. Vou registrá-lo para você ler.",
+        "Os arquivos são registrados e armazenados temporariamente na memória do assistente para a sessão atual.",
     ],
 )
 def test_claims_unexecuted_action_negatives(text):

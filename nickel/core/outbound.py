@@ -1,26 +1,13 @@
-"""Mensagens iniciadas pelo NICKEL (lembretes): WhatsApp e, como reserva, notificação no desktop."""
+"""Mensagens iniciadas pelo NICKEL (lembretes): WhatsApp, notificação no desktop e GUI aberta."""
 
 from __future__ import annotations
 
-import asyncio
-import logging
-import shutil
 from typing import TYPE_CHECKING
+
+from nickel.core.desktop import desktop_notify
 
 if TYPE_CHECKING:  # pragma: no cover
     from nickel.services import Services
-
-log = logging.getLogger(__name__)
-
-
-async def desktop_notify(title: str, body: str) -> bool:
-    if not shutil.which("notify-send"):
-        return False
-    try:
-        process = await asyncio.create_subprocess_exec("notify-send", "-a", "NICKEL", title, body)
-        return await process.wait() == 0
-    except OSError:
-        return False
 
 
 class Outbound:
@@ -28,11 +15,15 @@ class Outbound:
         self.services = services
 
     async def notify(self, text: str, *, channel: str = "lembrete") -> bool:
-        delivered = False
+        """Entrega por todos os canais disponíveis. False se nenhum alcançou o usuário."""
+        settings = self.services.settings
+        # Com a GUI aberta, o evento de auditoria de quem chamou vira um aviso na tela.
+        delivered = self.services.audit.has_subscribers()
         if self.services.whatsapp is not None:
-            delivered = await self.services.whatsapp.send_text(text)
-        if self.services.settings.voice_notify:
-            delivered = await desktop_notify("NICKEL", text) or delivered
+            delivered = await self.services.whatsapp.send_text(text) or delivered
+        if settings.voice_notify:
+            url = f"http://{settings.host}:{settings.port}/#/lembretes"
+            delivered = await desktop_notify("NICKEL", text, url) or delivered
         if delivered:
             self.services.conversations.add(
                 "assistant", text, channel=channel, conversation=self.services.active_conversation()

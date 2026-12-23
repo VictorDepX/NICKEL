@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nickel.core.llama_runtime import LlamaError
 from nickel.core.llm import LLMError
 from nickel.core.persona import build_system_prompt, now_stamp
 from nickel.core.reasoning import ReasoningTracker
@@ -26,6 +28,13 @@ if TYPE_CHECKING:  # pragma: no cover
     from nickel.services import Services
 
 log = logging.getLogger(__name__)
+
+NO_IMAGE_TEXT = "(imagem sem legenda)"
+NO_VISION = (
+    "Recebi a imagem, mas o modelo local está sem visão. Ligue com LLM_VISION=true no .env "
+    "(e o arquivo mmproj em D:\\models) e reinicie o NICKEL."
+)
+IMAGE_MEMORY = 4  # mensagens: até aqui, "e a cor dela?" ainda enxerga a última imagem
 
 _USAGE_KEYS = ("prompt_tokens", "completion_tokens", "tokens_per_second")
 
@@ -60,7 +69,8 @@ _RESOURCE = r"(?:lembretes?|mem[óo]rias?|prefer[êe]ncias?|notas?|eventos?|e-?m
 _PARTICIPLE = r"(?:criad|salv|agendad|enviad|cancelad|apagad|removid|registrad|anotad|marcad)[oa]s?"
 _CLAIM_RE = re.compile(
     rf"\b{_RESOURCE}\b(?:\s*#\d+|[^.!?\n]{{0,60}}?\b{_PARTICIPLE}\b)"
-    r"|\b(?:criei|salvei|agendei|enviei|cancelei|apaguei|removi|anotei|marquei|registrei)\b",
+    r"|^(?:guardad|anotad|salv|agendad|criad|enviad|cancelad|registrad)[oa]s?[.!]*$"  # "Guardado: …", "Anotado."
+    r"|\b(?:criei|salvei|guardei|agendei|enviei|cancelei|apaguei|removi|anotei|marquei|registrei)\b",
     re.IGNORECASE,
 )
 _NOT_DONE_RE = re.compile(
@@ -223,9 +233,16 @@ class Agent:
         self._lock = asyncio.Lock()
 
     # ---------------------------------------------------------------- entrada
+    @property
+    def busy(self) -> bool:
+        return self._lock.locked()
+
     async def handle(self, turn: Turn) -> AgentReply:
-        async with self._lock:
-            return await self._traced(turn.channel, len(turn.text), lambda stats: self._handle(turn, stats))
+        with run_scope(current_run_id.get() or new_run_id()):
+            if self.busy:  # um modelo só: os turnos rodam um por vez, e a GUI mostra "na fila"
+                self.services.audit.record("turn", turn.channel, "queued", {"channel": turn.channel})
+            async with self._lock:
+                return await self._traced(turn.channel, len(turn.text), lambda stats: self._handle(turn, stats))
 
     async def confirm(self, action_id: str, channel: str = "ui") -> AgentReply:
         async with self._lock:
@@ -436,6 +453,23 @@ class Agent:
         return messages
 
     @staticmethod
+    def _recent_image(history: list[StoredMessage]) -> tuple[int, str] | None:
+        """(posição no histórico, base64) da última imagem enviada nas `IMAGE_MEMORY` mensagens finais."""
+        for index in range(len(history) - 1, max(-1, len(history) - 1 - IMAGE_MEMORY), -1):
+            for attachment in history[index].attachments:
+                if attachment.get("type") != "image" or not attachment.get("path"):
+                    continue
+                try:
+                    return index, base64.b64encode(Path(attachment["path"]).read_bytes()).decode()
+                except OSError:  # a mídia expira depois de 30 dias
+                    return None
+        return None
+
+    async def _prepare_model(self) -> str:
+        """Liga o llama-server se preciso. Devolve o estado (`ready`/`sleeping`); levanta LlamaError."""
+        return await self.services.llama.ensure() if self.services.llama is not None else "ready"
+
+    @staticmethod
     def _replayed_actions(message_id: int, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Mesma forma que `_run_llm` monta dentro do turno: assistant com `tool_calls` e um `tool` por ação."""
         calls: list[dict[str, Any]] = []
@@ -471,7 +505,24 @@ class Agent:
         current: dict[str, Any] = {"role": "user", "content": f"{now_stamp(settings.timezone)}\n{user_text}"}
         if turn.images:
             current["images"] = turn.images
+        llm = self.services.llm_for(workspace)
+        cloud = self.services.llm_cloud is not None and llm is self.services.llm_cloud
+        waking = False
+        if not cloud:
+            try:
+                waking = await self._prepare_model() == "sleeping"
+            except LlamaError as exc:
+                stats.error = str(exc)
+                return AgentReply(text=f"Não consegui ligar o modelo local ({exc}).")
+        # Só o gerenciador sabe se o llama-server subiu com o mmproj; sem ele, o provedor decide.
+        vision = True if cloud or self.services.llama is None else self.services.llama.vision
+        if turn.images and vision is False:
+            return AgentReply(text=NO_VISION)
         past = self._history_messages(history)
+        if not turn.images and vision and (recent := self._recent_image(history)):
+            index, image = recent
+            position = len(self._history_messages(history[:index]))  # ações repostas ocupam mais de uma mensagem
+            past[position] = {**past[position], "images": [image]}
         options = workspace.llm_options()
         if turn.think is not None:
             options["think"] = turn.think
@@ -480,7 +531,10 @@ class Agent:
         if think and past:
             # Com o histórico em turnos, o Gemma 4 imita as respostas antigas (que chegam sem
             # pensamento) e deixa de pensar; como transcrição na mensagem atual, ele pensa.
+            images = [*(image for message in past for image in message.get("images", [])), *turn.images]
             current = {**current, "content": history_transcript(past, current["content"])}
+            if images:
+                current["images"] = images
             past = []
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}, *past, current]
         tools = self.registry.schemas(self.services, workspace)
@@ -500,8 +554,6 @@ class Agent:
         )
         ctx = self._context(turn.channel, turn.text, turn.last_audio_path, workspace)
         executed: list[dict[str, Any]] = []
-        llm = self.services.llm_for(workspace)
-        cloud = self.services.llm_cloud is not None and llm is self.services.llm_cloud
         model = (settings.llm_cloud_model or settings.llm_model) if cloud else settings.llm_model
         backend = "cloud" if cloud else "local"
         stream = bool(getattr(llm, "supports_stream", False) and settings.llm_stream)
@@ -523,6 +575,9 @@ class Agent:
                     "think": think,
                 },
             )
+            if waking:  # depois de llm/start, para a fase ficar em "Ligando o modelo" até o primeiro token
+                self.services.audit.record("model", model, "waking", {})
+                waking = False
             tracker = ReasoningTracker(self.services.audit, step=step, tool_names=tool_names) if stream else None
             call_extra = {**extra, "on_delta": tracker.feed} if tracker is not None else extra
             started = time.monotonic()

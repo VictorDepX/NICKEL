@@ -55,6 +55,10 @@ class Settings:
     llm_timeout_seconds: float = 180.0
     llm_retries: int = 2
     llm_keep_alive: str = "30m"
+    llm_vision: bool = False  # sobe o llama-server com o mmproj (fotos)
+    llama_autostart: bool = True  # liga o llama-server local no primeiro pedido
+    llama_idle_minutes: int = 20  # ocioso por esse tempo, o modelo sai da memória (0 = nunca)
+    llama_start_command: str | None = None  # substitui scripts/windows/start-llama.ps1
     agent_max_steps: int = 6
     agent_history_messages: int = 16
 
@@ -115,6 +119,7 @@ class Settings:
     voice_silence_seconds: float = 1.5
     voice_notify: bool = True
     voice_open_links: bool = True
+    voice_hotkey: str = "ctrl+alt+n"  # atalho global no Windows; "none" desliga
 
     # Música
     music_auto_detect: bool = True
@@ -124,6 +129,7 @@ class Settings:
     reminders_use_calendar: bool = True
     reminder_late_grace_hours: int = 12
     reminder_poll_seconds: int = 15
+    reminder_speak: bool = True  # fala o lembrete no PC quando ele dispara
 
     extra: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
 
@@ -160,6 +166,10 @@ class Settings:
             llm_timeout_seconds=_float(env, "LLM_TIMEOUT_SECONDS", cls.llm_timeout_seconds),
             llm_retries=_int(env, "LLM_RETRIES", cls.llm_retries),
             llm_keep_alive=_str(env, "LLM_KEEP_ALIVE", cls.llm_keep_alive),
+            llm_vision=_bool(env, "LLM_VISION", cls.llm_vision),
+            llama_autostart=_bool(env, "LLAMA_AUTOSTART", cls.llama_autostart),
+            llama_idle_minutes=_int(env, "LLAMA_IDLE_MINUTES", cls.llama_idle_minutes),
+            llama_start_command=_str(env, "LLAMA_START_COMMAND"),
             agent_max_steps=_int(env, "AGENT_MAX_STEPS", cls.agent_max_steps),
             agent_history_messages=_int(env, "AGENT_HISTORY_MESSAGES", cls.agent_history_messages),
             llm_cloud_base_url=_str(env, "LLM_CLOUD_BASE_URL"),
@@ -206,11 +216,13 @@ class Settings:
             voice_silence_seconds=_float(env, "VOICE_SILENCE_SECONDS", cls.voice_silence_seconds),
             voice_notify=_bool(env, "VOICE_NOTIFY", cls.voice_notify),
             voice_open_links=_bool(env, "VOICE_OPEN_LINKS", cls.voice_open_links),
+            voice_hotkey=_str(env, "VOICE_HOTKEY", cls.voice_hotkey),
             music_auto_detect=_bool(env, "MUSIC_AUTO_DETECT", cls.music_auto_detect),
             music_record_seconds=_int(env, "MUSIC_RECORD_SECONDS", cls.music_record_seconds),
             reminders_use_calendar=_bool(env, "REMINDERS_USE_CALENDAR", cls.reminders_use_calendar),
             reminder_late_grace_hours=_int(env, "REMINDER_LATE_GRACE_HOURS", cls.reminder_late_grace_hours),
             reminder_poll_seconds=_int(env, "REMINDER_POLL_SECONDS", cls.reminder_poll_seconds),
+            reminder_speak=_bool(env, "REMINDER_SPEAK", cls.reminder_speak),
         )
 
 

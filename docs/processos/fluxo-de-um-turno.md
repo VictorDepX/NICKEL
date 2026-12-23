@@ -27,7 +27,7 @@ sequenceDiagram
 
 ## Etapas
 
-1. `turn/start`: Ciclo completo de um turno de conversa.
+1. `turn/start`: Ciclo completo de um turno de conversa; `queued` = esperando outro turno terminar.
 2. `route/resolved`: Resolução da rota (workspace/skill) de um turno.
 3. `prompt/built`: Montagem do prompt enviado ao modelo.
 4. `llm/start`: Chamadas ao modelo de linguagem.
@@ -38,4 +38,4 @@ sequenceDiagram
 9. `llm/start`: Chamadas ao modelo de linguagem.
 10. `reasoning/answering`: Raciocínio do modelo (parcial e final) e o início da resposta.
 11. `llm/done`: Chamadas ao modelo de linguagem.
-12. `turn/done`: Ciclo completo de um turno de conversa.
+12. `turn/done`: Ciclo completo de um turno de conversa; `queued` = esperando outro turno terminar.

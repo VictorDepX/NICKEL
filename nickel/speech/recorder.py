@@ -11,6 +11,7 @@ from typing import Protocol
 
 SAMPLE_RATE = 16000
 BLOCK = 1600  # 100 ms
+NO_SPEECH_SECONDS = 8.0  # sem ninguém falar por esse tempo, desiste (em vez de gravar até o teto)
 
 
 class Recorder(Protocol):
@@ -48,6 +49,7 @@ class MicRecorder:
         started = time.monotonic()
         speech_started = False
         last_voice = started
+        give_up = silence_seconds < max_seconds  # `record_fixed` (música) grava o tempo todo
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=BLOCK, callback=callback):
             while not stop.is_set():
                 await asyncio.sleep(0.1)
@@ -62,6 +64,8 @@ class MicRecorder:
                     speech_started = True
                     last_voice = now
                 elif speech_started and now - last_voice >= silence_seconds:
+                    break
+                elif not speech_started and give_up and now - started >= NO_SPEECH_SECONDS:
                     break
         return self._write(frames)
 

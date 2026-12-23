@@ -1,4 +1,4 @@
-"""CLI: `nickel serve | listen | chat | keys | doctor | audit`."""
+"""CLI: `nickel up | down | serve | listen | chat | keys | doctor | audit | eval`."""
 
 from __future__ import annotations
 
@@ -77,12 +77,44 @@ def cmd_chat(_args: argparse.Namespace) -> int:
             print(f"Erro: {exc}", file=sys.stderr)
 
 
+def _say(text: str) -> None:
+    if sys.stdout is not None:  # `pythonw.exe` (tarefa de logon) não tem saída
+        print(text)
+
+
+def cmd_up(args: argparse.Namespace) -> int:
+    from nickel.launcher import up
+
+    return up(load_settings(), browser=not args.no_browser, model=args.model, bridge=not args.no_bridge, say=_say)
+
+
+def cmd_down(args: argparse.Namespace) -> int:
+    from nickel.launcher import down
+
+    return down(load_settings(), keep_model=args.keep_model, say=_say)
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    from nickel.evals import main as run_evals
+
+    return run_evals(load_settings(), only=args.only, repeat=args.repeat, compare=args.compare, out=args.out)
+
+
 def cmd_keys(_args: argparse.Namespace) -> int:
     from cryptography.fernet import Fernet
 
     print(f"OAUTH_TOKEN_KEY={Fernet.generate_key().decode()}")
     print(f"BRIDGE_TOKEN={secrets.token_urlsafe(32)}")
     return 0
+
+
+def _has_cuda() -> bool:
+    try:
+        import ctranslate2
+
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:  # biblioteca ausente ou sem suporte: para o STT dá no mesmo
+        return False
 
 
 async def _doctor() -> int:
@@ -92,6 +124,14 @@ async def _doctor() -> int:
 
     settings = load_settings()
     problems = 0
+    windows = sys.platform == "win32"
+
+    def hint(on_windows: str, elsewhere: str) -> str:
+        return on_windows if windows else elsewhere
+
+    def extra(name: str) -> str:
+        # Aspas duplas valem no PowerShell, no cmd e no bash; o venv do projeto fica explícito.
+        return hint(f'.\\.venv\\Scripts\\pip install -e ".[{name}]"', f'pip install -e ".[{name}]"')
 
     def line(ok: bool, label: str, hint: str = "") -> None:
         nonlocal problems
@@ -111,11 +151,17 @@ async def _doctor() -> int:
         line(health.get("ok", False), f"Ollama em {settings.llm_base_url}", "rode `ollama serve`")
         line(bool(health.get("model_present")), f"Modelo {settings.llm_model}", f"rode `ollama pull {settings.llm_model}`")
     elif health and health.get("provider") == "llamacpp":
-        line(
-            health.get("ok", False),
-            f"llama-server em {settings.llm_base_url}",
-            health.get("detail") or "rode scripts/windows/start-llama.ps1",
-        )
+        from nickel.core.llama_runtime import start_command
+
+        managed = start_command(settings) is not None
+        if managed and not health.get("ok"):
+            print(f"[ok] llama-server em {settings.llm_base_url} — desligado; o NICKEL liga no primeiro pedido")
+        else:
+            line(
+                health.get("ok", False),
+                f"llama-server em {settings.llm_base_url}",
+                health.get("detail") or "rode scripts/windows/start-llama.ps1",
+            )
         if health.get("ok") and health.get("detail"):
             print(f"     {health['detail']}")
     elif health:
@@ -141,8 +187,11 @@ async def _doctor() -> int:
     line(bool(settings.oauth_token_key), "OAUTH_TOKEN_KEY", "gere com `nickel keys`")
     line(bool(settings.bridge_token), "BRIDGE_TOKEN", "gere com `nickel keys`")
     vault_ok = bool(settings.obsidian_vault_path and settings.obsidian_vault_path.is_dir())
-    line(vault_ok, f"Vault Obsidian ({settings.obsidian_vault_path})", "ajuste OBSIDIAN_VAULT_PATH / Syncthing")
-    line(module_available("faster_whisper"), f"faster-whisper (STT {settings.stt_model}, {settings.stt_device})", "pip install -e '.[server]'")
+    line(vault_ok, f"Vault Obsidian ({settings.obsidian_vault_path})", "a pasta não existe; ajuste OBSIDIAN_VAULT_PATH no .env")
+    stt_ok = module_available("faster_whisper")
+    line(stt_ok, f"faster-whisper (STT {settings.stt_model}, {settings.stt_device})", extra("voice"))
+    if stt_ok and settings.stt_device == "cuda" and not _has_cuda():
+        line(False, "GPU NVIDIA para a transcrição", "não há CUDA aqui: use STT_DEVICE=cpu e STT_COMPUTE_TYPE=int8 no .env")
     # A GUI fala mesmo sem VOICE_ENABLED/WA_VOICE_REPLIES: a voz de saída é sempre checada.
     from nickel.services import TTS_CHOICES, resolve_tts_provider
 
@@ -169,9 +218,9 @@ async def _doctor() -> int:
             line(False, f"VoiceStudio em {url}", tts_health.get("detail") or "resposta inesperada")
     elif provider == "edge":
         line(module_available("edge_tts"), f"edge-tts (voz {settings.edge_tts_voice})", "pip install edge-tts")
-        line(bool(shutil.which("ffmpeg")), "ffmpeg (converte a voz do Edge)", "winget install Gyan.FFmpeg")
+        line(bool(shutil.which("ffmpeg")), "ffmpeg (converte a voz do Edge)", hint("winget install Gyan.FFmpeg", "sudo apt install ffmpeg"))
     elif provider == "piper":
-        line(module_available("piper"), "piper-tts (TTS)", "pip install -e '.[voice]'")
+        line(module_available("piper"), "piper-tts (TTS)", extra("voice"))
         voice_ok = bool(settings.tts_voice_path and settings.tts_voice_path.exists())
         line(voice_ok, f"Voz do Piper ({settings.tts_voice_path})", "baixe a voz (veja o README)")
     elif choice == "none":
@@ -181,18 +230,39 @@ async def _doctor() -> int:
     else:
         line(False, "Voz", "configure VOICESTUDIO_URL ou TTS_VOICE_PATH")
     if settings.voice_enabled:
-        line(module_available("sounddevice"), "sounddevice (microfone)", "pip install -e '.[voice]'")
+        line(module_available("sounddevice"), "sounddevice (microfone)", extra("voice"))
+        if windows:
+            from nickel.channels.hotkey import parse_hotkey
+
+            try:
+                parse_hotkey(settings.voice_hotkey)
+                line(True, f"Atalho de voz ({settings.voice_hotkey})")
+            except ValueError as exc:
+                line(False, "Atalho de voz", f"{exc}; ajuste VOICE_HOTKEY")
     if settings.voice_notify:
-        line(bool(shutil.which("notify-send")), "notify-send", "sudo apt install libnotify-bin")
-    line(module_available("shazamio"), "shazamio (música)", "pip install -e '.[music]'")
-    line(module_available("yt_dlp"), "yt-dlp (YouTube)", "pip install -e '.[music]'")
-    line(bool(shutil.which("ffmpeg")), "ffmpeg", "sudo apt install ffmpeg")
+        from nickel.core.desktop import notifications_available
+
+        line(
+            notifications_available(),
+            hint("Notificações do Windows", "notify-send"),
+            hint("powershell.exe não está no PATH", "sudo apt install libnotify-bin"),
+        )
+    line(module_available("shazamio"), "shazamio (música)", extra("music"))
+    line(module_available("yt_dlp"), "yt-dlp (YouTube)", extra("music"))
+    line(bool(shutil.which("ffmpeg")), "ffmpeg", hint("winget install Gyan.FFmpeg", "sudo apt install ffmpeg"))
     try:
         response = httpx.get(f"{settings.wa_bridge_url}/health", timeout=3)
         ready = response.json().get("ready", False)
     except (httpx.HTTPError, ValueError):
         ready = False
-    line(ready, f"Bridge WhatsApp ({settings.wa_bridge_url})", "veja `journalctl --user -u nickel-whatsapp`")
+    line(
+        ready,
+        f"Bridge WhatsApp ({settings.wa_bridge_url})",
+        hint(
+            "instale com `npm ci` em whatsapp-bridge, rode `nickel up` e escaneie o QR em data\\logs\\bridge.log",
+            "veja `journalctl --user -u nickel-whatsapp`",
+        ),
+    )
 
     if is_oracle_cloud():
         used = memory_used_percent()
@@ -263,6 +333,20 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
     serve.set_defaults(func=cmd_serve)
+    up = sub.add_parser("up", help="Sobe o servidor e a ponte do WhatsApp em segundo plano e abre a GUI")
+    up.add_argument("--no-browser", action="store_true", help="Não abre a GUI")
+    up.add_argument("--no-bridge", action="store_true", help="Não sobe a ponte do WhatsApp")
+    up.add_argument("--model", action="store_true", help="Já carrega o modelo (sem isto, ele liga no primeiro pedido)")
+    up.set_defaults(func=cmd_up)
+    down = sub.add_parser("down", help="Encerra o servidor, a ponte e o modelo")
+    down.add_argument("--keep-model", action="store_true", help="Deixa o modelo carregado")
+    down.set_defaults(func=cmd_down)
+    evals = sub.add_parser("eval", help="Mede o modelo real num conjunto fixo de pedidos (não usa seus dados)")
+    evals.add_argument("--only", help="Só os cenários com este texto no nome")
+    evals.add_argument("--repeat", type=int, default=1, help="Repetições por cenário")
+    evals.add_argument("--compare", help="JSON de uma avaliação anterior")
+    evals.add_argument("--out", help="Onde gravar o JSON (padrão: data/evals/<data>.json)")
+    evals.set_defaults(func=cmd_eval)
     sub.add_parser("listen", help="Alterna gravar/parar (use num atalho de teclado)").set_defaults(func=cmd_listen)
     sub.add_parser("chat", help="Conversa por texto no terminal").set_defaults(func=cmd_chat)
     sub.add_parser("keys", help="Gera OAUTH_TOKEN_KEY e BRIDGE_TOKEN").set_defaults(func=cmd_keys)
