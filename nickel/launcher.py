@@ -107,7 +107,7 @@ def up(settings: Settings, *, browser: bool, model: bool, bridge: bool, say: Say
     if model:
         try:
             response = httpx.post(f"{base_url(settings)}/api/model/start", timeout=10)
-            say("Modelo: carregando (~25 s)." if response.status_code == 202 else f"Modelo: {response.json().get('detail')}")
+            say("Modelo: carregando (de 30 s a 2 min)." if response.status_code == 202 else f"Modelo: {response.json().get('detail')}")
         except (httpx.HTTPError, ValueError) as exc:
             say(f"Modelo: {exc}")
     if browser:

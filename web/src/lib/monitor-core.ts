@@ -580,7 +580,7 @@ export function chatStatus(state: MonitorState, nowMs: number): ChatStatus {
   let text = ACTIVE_TEXT[phase];
   let detail = "";
   if (phase === "loading") {
-    detail = "leva cerca de 25 s";
+    detail = "leva de 30 s a 2 min";
   } else if (phase === "tool") {
     const tool = last("tool", "start");
     text = tool ? `Executando ${tool.name}` : "Executando ferramenta";

@@ -375,7 +375,7 @@ async def _run(settings: Settings, only: str | None, repeat: int) -> list[dict[s
         if live.llama is not None:
             print("Preparando o modelo…", flush=True)
             await live.llama.warm()
-        vision = settings.llm_vision and (live.llama is None or live.llama.vision is not False)
+        vision = settings.llm_vision and (live.llama is None or live.llama.vision_on_demand or live.llama.vision is not False)
         for scenario in SCENARIOS:
             if only and only.lower() not in scenario.name.lower():
                 continue

@@ -24,7 +24,7 @@ export function ModelControl() {
       if (loaded) await stopModel();
       else await startModel();
     },
-    onSuccess: () => toast.success(loaded ? "Modelo desligado: a memória foi liberada." : "Ligando o modelo. Leva cerca de 25 s."),
+    onSuccess: () => toast.success(loaded ? "Modelo desligado: a memória foi liberada." : "Ligando o modelo. Leva de 30 s a 2 min."),
     onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: APP_STATE_KEY }),
   });

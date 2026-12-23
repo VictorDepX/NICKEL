@@ -6,6 +6,9 @@ dizer em que estado está e encerrar a pedido do usuário.
 
 Estados: `off` (sem processo), `starting` (carregando), `sleeping` (processo de pé, modelo fora da
 memória), `ready` (modelo carregado).
+
+Fotos exigem o mmproj, que ocupa mais ~1,5 GB de RAM num PC em que o modelo já usa quase tudo. Por isso o
+servidor sobe sem ele e só é reiniciado com visão quando chega uma foto; no repouso seguinte, volta sem.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 START_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "start-llama.ps1"
-START_TIMEOUT = 240.0  # segundos: a carga leva ~25 s; com o disco frio, bem mais
+START_TIMEOUT = 240.0  # segundos: a carga leva de 30 s a 2 min
 POLL = 0.5
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _PROVIDERS = {"llamacpp", "llama.cpp", "llama-server"}
@@ -57,8 +60,6 @@ def start_command(settings: "Settings") -> list[str] | None:
         "-Alias", settings.llm_model,
         "-IdleSeconds", str(max(0, settings.llama_idle_minutes) * 60),
     ]
-    if settings.llm_vision:
-        command.append("-Vision")
     return command
 
 
@@ -69,7 +70,7 @@ def missing_files(settings: "Settings") -> str | None:
         return None
     try:
         result = subprocess.run(
-            [*command, "-Check"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=NO_WINDOW
+            [*command, "-Check", *(["-Vision"] if settings.llm_vision else [])], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=NO_WINDOW
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return str(exc)
@@ -93,6 +94,7 @@ class LlamaRuntime:
         self.audit = audit
         self.command = command if command is not None else start_command(settings)
         self.start_timeout = start_timeout
+        self.vision_on_demand = settings.llm_vision and str(START_SCRIPT) in (self.command or [])
         url = urlsplit(settings.llm_base_url)
         self.port = url.port or 8080
         self.root = f"{url.scheme}://{url.netloc}"
@@ -128,20 +130,31 @@ class LlamaRuntime:
 
     async def status(self) -> dict[str, Any]:
         state = await self.state()
-        return {"state": state, "vision": self.vision, "idle_minutes": self.settings.llama_idle_minutes}
+        return {"state": state, "vision": True if self.vision_on_demand else self.vision, "idle_minutes": self.settings.llama_idle_minutes}
 
-    async def ensure(self) -> str:
+    def _wrong_vision(self, state: str, vision: bool) -> bool:
+        """Precisa reiniciar? Com foto, se não há visão; sem foto, só no repouso, quando recarregar custa o mesmo."""
+        if not self.vision_on_demand or self.vision is None:
+            return False
+        return not self.vision if vision else (self.vision and state == "sleeping")
+
+    async def ensure(self, *, vision: bool = False) -> str:
         """Garante um servidor respondendo. Devolve `ready` ou `sleeping` (o próximo pedido recarrega o modelo)."""
         async with self._lock:  # duas mensagens juntas não sobem dois servidores
             state = await self.state()
-            if state in {"ready", "sleeping"}:
+            if state in {"ready", "sleeping"} and not self._wrong_vision(state, vision):
                 return state
             started = time.monotonic()
-            self.audit.record("model", self.settings.llm_model, "starting", {"port": self.port})
+            self.audit.record("model", self.settings.llm_model, "starting", {"port": self.port, "vision": vision})
             try:
+                if state == "starting":  # alguém já estava ligando: espera e só então vê se serve
+                    state = await self._wait_ready(started)
+                if state != "off" and self._wrong_vision(state, vision):
+                    await asyncio.to_thread(self._stop)
+                    state = "off"
                 if state == "off":
-                    await asyncio.to_thread(self._spawn)
-                await self._wait_ready(started)
+                    await asyncio.to_thread(self._spawn, vision)
+                    await self._wait_ready(started)
             except LlamaError as exc:
                 self.audit.record(
                     "model", self.settings.llm_model, "error", {"detail": str(exc)}, duration_ms=_ms(started)
@@ -186,14 +199,14 @@ class LlamaRuntime:
     def _alive(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
-    def _spawn(self) -> None:
+    def _spawn(self, vision: bool = False) -> None:
         if self._alive():
             return
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with open(self.log_path, "wb") as output:
                 self._process = subprocess.Popen(
-                    self.command,
+                    [*self.command, "-Vision"] if vision and self.vision_on_demand else self.command,
                     stdin=subprocess.DEVNULL,
                     stdout=output,
                     stderr=subprocess.STDOUT,
@@ -202,10 +215,10 @@ class LlamaRuntime:
         except OSError as exc:
             raise LlamaError(f"não consegui iniciar o llama-server: {exc}") from exc
 
-    async def _wait_ready(self, started: float) -> None:
+    async def _wait_ready(self, started: float) -> str:
         while time.monotonic() - started < self.start_timeout:
-            if await self.state() in {"ready", "sleeping"}:
-                return
+            if (state := await self.state()) in {"ready", "sleeping"}:
+                return state
             if self._process is not None and self._process.poll() is not None:
                 raise LlamaError(f"o llama-server encerrou ao iniciar: {self._log_tail()}")
             await asyncio.sleep(POLL)

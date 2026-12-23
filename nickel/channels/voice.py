@@ -94,6 +94,8 @@ class VoiceController:
                 self._notify("Ouvindo…")
             if self.services.llama is not None:
                 self._spawn(self._warm_model())
+            if hasattr(self.services.stt, "warm_up"):  # carrega enquanto o usuário fala
+                self._spawn(self.services.stt.warm_up())
             audio = await self.services.recorder.record(
                 self._stop, settings.voice_max_seconds, settings.voice_silence_seconds
             )

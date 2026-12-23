@@ -38,6 +38,7 @@ from nickel.skills.reminders import REPEATS, format_local, parse_when_or_clock
 log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "ui" / "static"
 VERSION = "2.0.0"
+STT_IDLE_SECONDS = 600.0  # o Whisper sai da memória depois disto
 HEALTH_TIMEOUT = 3.0  # segundos: teto da consulta de saúde no startup
 SSE_PING = 15.0  # segundos entre comentários `: ping`
 SSE_POLL = 1.0  # segundos entre checagens de desconexão
@@ -154,6 +155,11 @@ def create_app(
             },
         }
 
+    async def release_stt(stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            await asyncio.sleep(60)
+            await services.stt.release_if_idle(STT_IDLE_SECONDS)
+
     async def prune_daily(stop: asyncio.Event) -> None:
         """Anexos e fotos vencem em 30 dias mesmo que o servidor nunca reinicie."""
         while not stop.is_set():
@@ -181,8 +187,8 @@ def create_app(
             workers.append(asyncio.create_task(services.reminders.run(stop)))
         if background:
             workers.append(asyncio.create_task(memory_sampler.run(stop)))
-        if background and services.stt is not None and hasattr(services.stt, "warm_up"):
-            workers.append(asyncio.create_task(services.stt.warm_up()))
+        if background and hasattr(services.stt, "release_if_idle"):
+            workers.append(asyncio.create_task(release_stt(stop)))
         if background and voice.available:
             await hotkey.start()
         async def announce_health() -> None:
@@ -448,7 +454,7 @@ def create_app(
             except LlamaError as exc:  # já auditado; a GUI mostra o evento
                 log.warning("Falha ao ligar o modelo: %s", exc)
 
-        spawn(warm())  # a carga leva ~25 s; o andamento sai em `model/*`
+        spawn(warm())  # a carga leva de 30 s a 2 min; o andamento sai em `model/*`
         return {"accepted": True}
 
     @app.post("/api/model/stop")

@@ -142,7 +142,7 @@ def test_start_command_only_for_a_local_llama_server(tmp_path, monkeypatch):
     command = start_command(_settings(tmp_path, llm_vision=True, llama_idle_minutes=20))
     assert command[command.index("-Port") + 1] == "8081"  # a porta sai do LLM_BASE_URL, num lugar só
     assert command[command.index("-IdleSeconds") + 1] == "1200"
-    assert command[-1] == "-Vision"
+    assert "-Vision" not in command  # só entra quando chega uma foto
 
 
 def test_missing_files_reports_the_script_reason(tmp_path, monkeypatch):
@@ -162,3 +162,46 @@ def test_missing_files_reports_the_script_reason(tmp_path, monkeypatch):
     result(1, "aviso\nllama-server.exe não encontrado. Rode x.\r\n")
     assert llama_runtime.missing_files(settings) == "llama-server.exe não encontrado. Rode x."
     assert llama_runtime.missing_files(_settings(tmp_path, llm_provider="ollama")) is None
+
+
+def test_vision_is_loaded_only_for_photos_and_dropped_after_idle(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_runtime.sys, "platform", "win32")
+    server = {"up": False, "vision": False, "sleeping": False}
+
+    def handler(request):
+        if not server["up"]:
+            raise httpx.ConnectError("recusado")
+        if request.url.path == "/health":
+            return httpx.Response(200, json={})
+        return httpx.Response(200, json={"is_sleeping": server["sleeping"], "modalities": {"vision": server["vision"]}})
+
+    runtime = LlamaRuntime(_settings(tmp_path, llm_vision=True), _audit(), transport=httpx.MockTransport(handler))
+    starts: list[bool] = []
+
+    def spawn(vision=False):
+        starts.append(vision)
+        server.update(up=True, vision=vision, sleeping=False)
+
+    monkeypatch.setattr(runtime, "_spawn", spawn)
+    monkeypatch.setattr(runtime, "_stop", lambda: bool(server.update(up=False)) or True)
+    assert "-Vision" not in runtime.command
+
+    async def scenario():
+        await runtime.ensure()
+        assert (await runtime.status())["vision"] is True  # a GUI aceita fotos mesmo sem o mmproj carregado
+        await runtime.ensure(vision=True)
+        await runtime.ensure()  # conversa segue com a visão carregada: reiniciar custaria caro
+        assert starts == [False, True] and runtime.vision is True
+        server["sleeping"] = True
+        await runtime.ensure()
+        assert starts == [False, True, False] and runtime.vision is False
+        server["sleeping"] = True
+        assert await runtime.ensure() == "sleeping"  # já está sem visão: basta acordar
+
+    run(scenario())
+    assert len(starts) == 3
+
+
+def test_a_custom_server_is_never_restarted_for_vision(tmp_path):
+    runtime = _runtime(tmp_path, _responses(vision=False), llm_vision=True)
+    assert run(runtime.ensure(vision=True)) == "ready" and runtime.vision is False

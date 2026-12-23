@@ -576,9 +576,9 @@ class Agent:
                     return None
         return None
 
-    async def _prepare_model(self) -> str:
+    async def _prepare_model(self, *, vision: bool = False) -> str:
         """Liga o llama-server se preciso. Devolve o estado (`ready`/`sleeping`); levanta LlamaError."""
-        return await self.services.llama.ensure() if self.services.llama is not None else "ready"
+        return await self.services.llama.ensure(vision=vision) if self.services.llama is not None else "ready"
 
     @staticmethod
     def _replayed_actions(message_id: int, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -625,7 +625,7 @@ class Agent:
         waking = False
         if not cloud:
             try:
-                waking = await self._prepare_model() == "sleeping"
+                waking = await self._prepare_model(vision=bool(turn.images)) == "sleeping"
             except LlamaError as exc:
                 stats.error = str(exc)
                 return AgentReply(text=f"Não consegui ligar o modelo local ({exc}).")

@@ -28,7 +28,7 @@ class FakeRuntime:
     async def status(self):
         return {"state": self._state, "vision": self.vision, "idle_minutes": 20}
 
-    async def ensure(self):
+    async def ensure(self, *, vision=False):
         self.calls.append("ensure")
         if self.error:
             raise LlamaError(self.error)
