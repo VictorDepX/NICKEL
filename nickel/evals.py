@@ -402,7 +402,8 @@ async def _run(settings: Settings, only: str | None, repeat: int) -> list[dict[s
     from nickel.core.llm import make_llm
 
     live = Services.core(settings, make_llm(settings), Database(":memory:"))
-    live.llama = LlamaRuntime.from_settings(settings, live.audit)
+    # Sem as instruções em disco: as da avaliação são outras e expulsariam as do uso normal.
+    live.llama = LlamaRuntime.from_settings(settings.with_overrides(llama_prompt_cache=False), live.audit)
     live.library = Library.from_settings(settings, None, live.audit)
     results: list[dict[str, Any]] = []
     try:
