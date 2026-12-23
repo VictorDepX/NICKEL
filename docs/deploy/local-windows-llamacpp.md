@@ -50,6 +50,8 @@ O script também limita a memória, porque os padrões do llama-server são alto
   | MTP, `--no-host`, `--n-cpu-moe 22` | 152 tok/s | 19,8 | 25,9 | 27,0 |
   | MTP, `-ub 2048` | falta memória na placa | | | |
 
+  No `nickel eval` do mesmo dia (22 cenários, 100% nos dois casos), a escrita foi de 17,4 para 24,4 tok/s, mas o tempo total empatou em 205,5 s: as respostas são curtas, e a leitura mais lenta consome o ganho. A primeira resposta depois de ligar foi de 13,4 para 15,6 s. O MTP compensa em respostas longas, resumos, rotinas e com "Pensar" ligado.
+
   A folga é pequena dos dois lados: a VRAM fica em ~7,8 GB, e o Windows só deixa a GPU usar metade da RAM (as camadas na RAM ocupam ~8,9 GB dessa cota). Por isso `-NCpuMoe` maior piora: com 21, a leitura caiu para 12 tok/s. Se faltar memória, o NICKEL religa o modelo com `-NoMtp`; `LLAMA_MTP=false` desliga de vez.
 - `-ub 2048` (sem MTP): não economiza memória, mas lê o prompt mais rápido (221 tok/s, contra 141 com o padrão de 512), e a escrita cai 3%. Reduza com `-UBatch` se faltar VRAM.
 - `--sleep-idle-seconds`: ocioso, o servidor descarrega o modelo e o recarrega no pedido seguinte.
