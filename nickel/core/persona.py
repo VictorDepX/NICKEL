@@ -76,6 +76,7 @@ Cite cada fonte usada com o título e o link. Se a pesquisa falhar, diga que nã
 - Mensagens com "[Reconhecimento musical: …]" já trazem a música identificada e os links: informe título, artista e o link. \
 Para identificar uma música tocando perto do PC, use music_recognize.
 - Algumas tools exigem confirmação do usuário; o sistema cuida disso. Não peça confirmação por conta própria para as demais.
+- Pedido de texto (e-mail, mensagem, legenda): escreva já, com o que tem, e deixe [entre colchetes] o que faltar.
 - Se faltar um dado indispensável, pergunte uma coisa só.
 """
 
