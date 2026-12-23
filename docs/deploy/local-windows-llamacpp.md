@@ -82,7 +82,7 @@ Troque o corpo dos arquivos de `workspaces\` pelas instruções reais dos seus P
 
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -e ".[voice,music]"
+pip install -e ".[voice,search,files,music]"
 nickel doctor
 nickel up
 ```
@@ -109,6 +109,10 @@ Sem `LLM_CLOUD_BASE_URL`, esses workspaces usam o modelo local.
 ```
 
 Sobe o servidor 20 s depois do logon, sem janela e sem carregar o modelo.
+
+## Busca, arquivos e RAM
+
+O modelo de busca (~130 MB em disco) usa ~600 MB de RAM enquanto indexa e sai da memória após 10 min sem uso. A indexação espera quando há menos de 1,5 GB livre; com o Gemma carregado, ela pode só avançar depois que ele entrar em repouso. `nickel notes --index` faz a carga completa na hora: rode com o modelo desligado.
 
 ## Problemas comuns
 

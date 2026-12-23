@@ -1,6 +1,6 @@
 # Busca semântica, arquivos no chat e memória por relevância
 
-22/12/2026. Só o plano: nada aqui existe no código ainda.
+22/12/2026. **Implementado no mesmo dia.** O que mudou em relação ao plano está na [ADR 0005](../../adr/0005-busca-arquivos-memoria.md).
 
 Os três recursos usam o mesmo índice local. A ordem é busca nas notas, arquivos no chat e memória por relevância. A memória fica por último porque o banco do PC tinha 0 memórias em 28/11: escolher entre elas não muda nada hoje.
 

@@ -38,6 +38,8 @@ NO_VISION = (
     "Recebi a imagem, mas o modelo local está sem visão. Ligue com LLM_VISION=true no .env "
     "(e o arquivo mmproj em D:\\models) e reinicie o NICKEL."
 )
+TOOL_ROOM = 2500  # tokens reservados para o resultado de uma ferramenta ao decidir o que do histórico cabe
+CLOUD_FILE_TOKENS = 24000  # teto do prompt com arquivos quando o modelo é de nuvem
 IMAGE_MEMORY = 4  # mensagens: até aqui, "e a cor dela?" ainda enxerga a última imagem
 
 _USAGE_KEYS = ("prompt_tokens", "completion_tokens", "tokens_per_second")
@@ -148,6 +150,26 @@ def strip_fake_action_marker(text: str) -> str:
     if not _FAKE_ACTION_MARKER.search(text):
         return text
     return _FAKE_ACTION_MARKER.sub("", text).strip()
+
+
+# Pergunta sobre algo do usuário ("minha campanha") respondida com "não sei" ou "me dê mais detalhes" sem
+# olhar as notas: modelos menores pulam a busca. Vale uma nova tentativa, com o pedido explícito.
+_PERSONAL_RE = re.compile(r"\b(?:meus?|minhas?|nossos?|nossas?|anotei|escrevi|planejei|guardei)\b", re.IGNORECASE)
+_LACKS_RE = re.compile(
+    r"\bpreciso (?:de|que|saber)\b[^.!?\n]{0,40}\b(?:informaç|contexto|detalhe|forneça|qual|sobre)"
+    r"|\bmais (?:informações|detalhes|contexto)\b"
+    r"|\bn[ãa]o (?:tenho|possuo|encontrei|h[áa]|consta|achei)\b[^.!?\n]{0,40}\b(?:informaç|acesso|dados|registro|contexto|detalhe|nada)"
+    r"|\bn[ãa]o (?:sei|est[áa] dispon[íi]vel)\b",
+    re.IGNORECASE,
+)
+_SEARCH_FIRST = (
+    "Sistema: isso pode estar nas notas do usuário. Chame notes_search com as palavras do assunto e responda "
+    "com o que vier. Se nada servir, diga que não achou nas notas."
+)
+
+
+def should_search_notes(question: str, answer: str) -> bool:
+    return bool(_PERSONAL_RE.search(question) and _LACKS_RE.search(answer))
 
 
 def classify_confirmation(text: str) -> str | None:
@@ -473,11 +495,11 @@ class Agent:
             self.services.memory.touch([item["key"] for item in chosen])
         return chosen
 
-    async def _current_files(self, turn: Turn) -> tuple[str, int]:
-        """(texto dos arquivos desta mensagem, tokens que sobram para os do histórico)."""
+    async def _current_files(self, turn: Turn) -> str:
+        """Texto dos arquivos desta mensagem."""
         files = self.services.files
         if files is None:
-            return "", 0
+            return ""
         budget = files.inline_limit()
         blocks: list[str] = []
         question = turn.llm_text or turn.text
@@ -493,7 +515,7 @@ class Agent:
                 block = f"{block}\nComeço do arquivo:\n{fence(opening)}"
             budget = max(0, budget - tokens)
             blocks.append(block)
-        return "\n\n".join(blocks), budget
+        return "\n\n".join(blocks)
 
     def _file_blocks(self, history: list[StoredMessage], budget: int) -> dict[tuple[int, str], str]:
         """Conteúdo dos arquivos do histórico, do mais recente para o mais antigo, enquanto couber."""
@@ -514,7 +536,7 @@ class Agent:
         settings = self.services.settings
         answer = options.get("max_tokens") or settings.llm_max_tokens
         schemas = estimate_tokens(json.dumps(tools, ensure_ascii=False)) if tools else 0
-        return max(2000, settings.llm_num_ctx - answer - schemas - 200)
+        return max(2000, int(settings.llm_num_ctx * 0.93) - answer - schemas)  # folga para o erro da estimativa
 
     def _history_messages(
         self, history: list[StoredMessage], files: dict[tuple[int, str], str] | None = None
@@ -588,7 +610,7 @@ class Agent:
         user_text = turn.llm_text or turn.text
         memories = self.services.memory.all()
         chosen = await self._memories_for(memories, user_text)
-        attached, budget = await self._current_files(turn)
+        attached = await self._current_files(turn)
         content = f"{now_stamp(settings.timezone)}\n{memory_block(chosen)}"
         if attached:
             asked = _FILE_DEFAULT if user_text == NO_FILE_TEXT else user_text
@@ -611,18 +633,21 @@ class Agent:
         vision = True if cloud or self.services.llama is None else self.services.llama.vision
         if turn.images and vision is False:
             return AgentReply(text=NO_VISION)
-        past = self._history_messages(history, self._file_blocks(history, budget))
-        if not turn.images and vision and (recent := self._recent_image(history)):
-            index, image = recent
-            position = len(self._history_messages(history[:index]))  # ações repostas ocupam mais de uma mensagem
-            past[position] = {**past[position], "images": [image]}
         options = workspace.llm_options()
         if turn.think is not None:
             options["think"] = turn.think
         tools = self.registry.schemas(self.services, workspace, cloud=cloud)
         limit = 0 if cloud else self._context_limit(tools, options)
+        spent = estimate_tokens(system) + estimate_tokens(content)
+        room = (limit or CLOUD_FILE_TOKENS) - spent - TOOL_ROOM
+        room -= sum(estimate_tokens(item.content) for item in history)
+        past = self._history_messages(history, self._file_blocks(history, max(0, room)))
+        if not turn.images and vision and (recent := self._recent_image(history)):
+            index, image = recent
+            position = len(self._history_messages(history[:index]))  # ações repostas ocupam mais de uma mensagem
+            past[position] = {**past[position], "images": [image]}
         if limit:
-            past = trim_history(past, limit - estimate_tokens(system) - estimate_tokens(content))
+            past = trim_history(past, limit - spent)
         # O mesmo valor que os clientes mandam ao servidor (`options.get("think", settings.llm_think)`).
         think = options.get("think", settings.llm_think)
         if think and past:
@@ -720,6 +745,14 @@ class Agent:
                     )
                     messages.append({"role": "assistant", "content": cleaned})
                     messages.append({"role": "user", "content": _FAKE_ACTION_RETRY})
+                    continue
+                if (
+                    not executed and not retried and not faked and step + 1 < settings.agent_max_steps
+                    and "notes_search" in tool_names and should_search_notes(user_text, cleaned)
+                ):
+                    retried = True
+                    messages.append({"role": "assistant", "content": cleaned})
+                    messages.append({"role": "user", "content": _SEARCH_FIRST})
                     continue
                 if faked:  # afirmou ação sem chamar a tool, e persistiu
                     self.services.audit.record(

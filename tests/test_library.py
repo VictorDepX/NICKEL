@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from nickel.core import library as library_module
-from nickel.core.agent import Agent, Turn
+from nickel.core.agent import Agent, Turn, should_search_notes
 from nickel.core.embedder import Embedder
 from nickel.core.index import Chunk, SearchIndex, keywords, split_chunks
 from nickel.core.library import MEMORY_LIMIT, Library, note_body, paginate, snippet
@@ -217,6 +217,30 @@ def test_notes_tools_search_and_read(services, llm, vault):
     assert "Anselmo" in search["data"]["results"][0]["text"]
     read = json.loads(llm.calls[2]["messages"][-1]["content"])
     assert read["ok"] and read["data"]["part"] == 2 and read["data"]["parts"] > 1
+
+
+def test_not_knowing_about_the_users_things_triggers_one_search(services, llm, vault):
+    write(vault, "Farol.md", "O vilão é Anselmo.")
+    llm.queue(say("Preciso de mais informações. Qual é a campanha?"), call("notes_search", query="vilão campanha"), say("Anselmo."))
+    reply = run(Agent(services, build_registry()).handle(Turn(channel="ui", text="quem é o vilão da minha campanha?")))
+    assert reply.text == "Anselmo." and "notes_search" in llm.calls[1]["messages"][-1]["content"]
+    # De novo sem saber: aceita a resposta, sem insistir.
+    llm.queue(say("Não sei."), say("Não achei nas notas."))
+    assert run(Agent(services, build_registry()).handle(Turn(channel="ui", text="e o meu carro?"))).text == "Não achei nas notas."
+
+
+@pytest.mark.parametrize(
+    ("question", "answer", "expected"),
+    [
+        ("quem é o vilão da minha campanha?", "A informação não está disponível.", True),
+        ("qual o prazo do meu projeto?", "Você pode dar mais detalhes?", True),
+        ("me lembra de ligar pro meu pai", "Que horas?", False),
+        ("quem descobriu o Brasil?", "Não sei.", False),
+        ("qual é a minha cor favorita?", "Verde.", False),
+    ],
+)
+def test_when_to_insist_on_the_notes(question, answer, expected):
+    assert should_search_notes(question, answer) is expected
 
 
 def test_notes_read_never_leaves_the_vault_and_suggests(services, vault, tmp_path):

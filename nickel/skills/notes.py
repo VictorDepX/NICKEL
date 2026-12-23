@@ -64,8 +64,9 @@ def register(registry: ToolRegistry) -> None:
 
     @registry.add(
         "notes_search",
-        "Procura por assunto nas notas do Obsidian do usuário (projetos, ideias, referências). "
-        "Devolve trechos com a nota de origem. Faça a busca com o assunto, não com a pergunta inteira.",
+        "Procura por assunto nas notas pessoais do usuário no Obsidian (campanhas, projetos, ideias, referências). "
+        "Chame antes de responder ou pedir detalhes quando ele perguntar de algo dele ('minha campanha', 'meu projeto', "
+        "'o que eu anotei'). Em query, só as palavras do assunto.",
         {
             "type": "object",
             "properties": {
