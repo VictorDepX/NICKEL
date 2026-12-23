@@ -12,6 +12,7 @@ from nickel.core.desktop import desktop_notify, open_link
 from nickel.core.llama_runtime import LlamaError
 from nickel.core.trace import new_run_id, run_scope
 from nickel.speech.playback import cue, discard
+from nickel.speech.recorder import NoMicrophone
 
 if TYPE_CHECKING:  # pragma: no cover
     from nickel.services import Services
@@ -114,6 +115,9 @@ class VoiceController:
                 error = await self.services.speak(reply.text, source="voice")  # nunca levanta
                 if error:
                     self._notify(f"Erro na voz: {error}")
+        except NoMicrophone as exc:
+            self.services.audit.record("voice", "error", "error", {"detail": str(exc)})
+            self._notify(str(exc))
         except Exception as exc:
             log.exception("Sessão de voz falhou")
             self.services.audit.record("voice", "error", "error", {"detail": str(exc)})

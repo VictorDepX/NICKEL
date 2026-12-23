@@ -15,7 +15,7 @@
   .\start-llama.ps1 -NCpuMoe 22 -Ctx 8192 -Vision
 #>
 param(
-    [string]$LlamaDir = "$env:LOCALAPPDATA\llama.cpp",
+    [string]$LlamaDir = "",  # vazio: data\llama.cpp e, depois, %LOCALAPPDATA%\llama.cpp
     [string]$Model = "D:\models\google_gemma-4-26B-A4B-it-IQ4_XS.gguf",
     [string]$Mmproj = "D:\models\mmproj-google_gemma-4-26B-A4B-it-f16.gguf",
     [switch]$Vision,
@@ -28,6 +28,7 @@ param(
     [int]$CacheRam = 2048,
     [int]$Checkpoints = 8,
     [int]$ImageTokens = 280,
+    [switch]$Check,   # só confere se o executável e os arquivos do modelo existem
     [switch]$KvQuant,
     [switch]$Mmap,
     [switch]$NoMmap  # obsoleto: sem mmap já é o padrão
@@ -35,9 +36,25 @@ param(
 $ErrorActionPreference = "Stop"
 if ($NoMmap) { Write-Warning "-NoMmap está obsoleto e não muda nada: sem mmap já é o padrão (use -Mmap para ligar)." }
 
-$server = Get-ChildItem -Path $LlamaDir -Recurse -Filter "llama-server.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $server) { throw "llama-server.exe não encontrado em $LlamaDir. Rode scripts\windows\get-llama.ps1 ou use -LlamaDir." }
-if (-not (Test-Path $Model)) { throw "Modelo não encontrado: $Model. Rode scripts\windows\get-model.ps1." }
+# O NICKEL mostra a última linha da saída: o motivo precisa caber numa só e chegar em UTF-8.
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
+function Stop-WithReason([string]$Text) { [Console]::Error.WriteLine($Text); exit 1 }
+
+$candidates = if ($LlamaDir) { @($LlamaDir) } else { @((Join-Path $PSScriptRoot "..\..\data\llama.cpp"), "$env:LOCALAPPDATA\llama.cpp") }
+$server = $null
+foreach ($dir in $candidates) {
+    # Sem o Test-Path, -Recurse numa pasta que não existe varre a pasta-mãe inteira (AppData: até 3 min).
+    if (-not $server -and (Test-Path -PathType Container $dir)) {
+        $server = Get-ChildItem -Path $dir -Recurse -Filter "llama-server.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+}
+if (-not $server) { Stop-WithReason "llama-server.exe não encontrado. Rode scripts\windows\get-llama.ps1." }
+if (-not (Test-Path $Model)) { Stop-WithReason "Modelo não encontrado: $Model. Rode scripts\windows\get-model.ps1." }
+if ($Check) {
+    if ($Vision -and -not (Test-Path $Mmproj)) { Stop-WithReason "mmproj não encontrado: $Mmproj. Rode scripts\windows\get-model.ps1 -OnlyVision." }
+    [Console]::Out.WriteLine($server.FullName)
+    exit 0
+}
 
 $serverArgs = @(
     "-m", $Model,

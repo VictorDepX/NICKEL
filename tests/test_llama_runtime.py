@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import subprocess
 import sys
 import textwrap
 
@@ -11,6 +12,7 @@ import pytest
 
 from conftest import run
 from nickel.config import Settings
+from nickel.core import llama_runtime
 from nickel.core.db import Database
 from nickel.core.llama_runtime import LlamaError, LlamaRuntime, start_command
 from nickel.core.stores import AuditLog
@@ -141,3 +143,22 @@ def test_start_command_only_for_a_local_llama_server(tmp_path, monkeypatch):
     assert command[command.index("-Port") + 1] == "8081"  # a porta sai do LLM_BASE_URL, num lugar só
     assert command[command.index("-IdleSeconds") + 1] == "1200"
     assert command[-1] == "-Vision"
+
+
+def test_missing_files_reports_the_script_reason(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_runtime.sys, "platform", "win32")
+    settings = _settings(tmp_path)
+    calls = []
+
+    def result(code, stderr=""):
+        def run(command, **_options):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, code, b"", stderr.encode())
+
+        monkeypatch.setattr(llama_runtime.subprocess, "run", run)
+
+    result(0)
+    assert llama_runtime.missing_files(settings) is None and calls[0][-1] == "-Check"
+    result(1, "aviso\nllama-server.exe não encontrado. Rode x.\r\n")
+    assert llama_runtime.missing_files(settings) == "llama-server.exe não encontrado. Rode x."
+    assert llama_runtime.missing_files(_settings(tmp_path, llm_provider="ollama")) is None

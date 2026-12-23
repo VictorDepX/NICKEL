@@ -1,12 +1,15 @@
 ﻿<#
 .SYNOPSIS
   Baixa o llama.cpp (build Vulkan para Windows x64) da última release e extrai em -Dest.
+.DESCRIPTION
+  O destino fica na pasta do NICKEL, e não em AppData: um terminal aberto por um app da Microsoft Store (o do Claude,
+  por exemplo) grava em AppData numa pasta privada do app, que os outros programas não enxergam.
 .NOTES
   O nome do asset é procurado por padrão (bin-win-vulkan-x64.zip). Se a release mudar o nome,
   o script lista os assets do Windows para você escolher o certo e baixar à mão.
 #>
 param(
-    [string]$Dest = "$env:LOCALAPPDATA\llama.cpp"
+    [string]$Dest = (Join-Path $PSScriptRoot "..\..\data\llama.cpp")
 )
 $ErrorActionPreference = "Stop"
 
@@ -26,6 +29,7 @@ if (-not $asset) {
 }
 
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+$Dest = (Resolve-Path $Dest).Path
 $zip = Join-Path $env:TEMP $asset.name
 Write-Host "Baixando $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)..."
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip

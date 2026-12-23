@@ -15,7 +15,7 @@ Guia do [ADR-0003](../adr/0003-workspaces-e-modelo-local.md). Roda o modelo no s
 .\scripts\windows\get-llama.ps1
 ```
 
-Baixa o build `bin-win-vulkan-x64` da última release para `%LOCALAPPDATA%\llama.cpp`. Se o nome do arquivo mudar, o script lista os assets do Windows e você baixa à mão.
+Baixa o build `bin-win-vulkan-x64` da última release para `data\llama.cpp`, dentro da pasta do NICKEL (em `AppData`, um terminal aberto pelo app do Claude grava numa pasta que só ele enxerga). Se o nome do arquivo mudar, o script lista os assets do Windows e você baixa à mão.
 
 ## 2. Baixar o modelo
 

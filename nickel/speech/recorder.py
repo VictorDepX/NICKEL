@@ -14,6 +14,35 @@ BLOCK = 1600  # 100 ms
 NO_SPEECH_SECONDS = 8.0  # sem ninguém falar por esse tempo, desiste (em vez de gravar até o teto)
 
 
+class NoMicrophone(RuntimeError):
+    """A mensagem é para o usuário."""
+
+
+def open_input(sd, **options):
+    """Abre o microfone padrão. O PortAudio só lista os aparelhos ao iniciar: se falhar, reinicia e tenta de novo,
+    para enxergar um headset ligado depois do NICKEL."""
+    for attempt in (1, 2):
+        try:
+            return sd.InputStream(**options)
+        except (sd.PortAudioError, ValueError) as exc:
+            if attempt == 2:
+                raise NoMicrophone("Nenhum microfone disponível. Ligue um e confira o dispositivo de entrada nas configurações de som.") from exc
+            sd._terminate()
+            sd._initialize()
+
+
+def has_microphone() -> bool:
+    try:
+        import sounddevice as sd  # OSError no Linux sem o PortAudio
+    except OSError:
+        return False
+    try:
+        sd.query_devices(kind="input")
+    except (sd.PortAudioError, ValueError):
+        return False
+    return True
+
+
 class Recorder(Protocol):
     async def record(self, stop: asyncio.Event, max_seconds: float, silence_seconds: float) -> Path: ...
     async def record_fixed(self, seconds: float) -> Path: ...
@@ -50,7 +79,7 @@ class MicRecorder:
         speech_started = False
         last_voice = started
         give_up = silence_seconds < max_seconds  # `record_fixed` (música) grava o tempo todo
-        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=BLOCK, callback=callback):
+        with open_input(sd, samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=BLOCK, callback=callback):
             while not stop.is_set():
                 await asyncio.sleep(0.1)
                 now = time.monotonic()

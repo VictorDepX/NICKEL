@@ -39,6 +39,13 @@ if ($LASTEXITCODE -ne 0) { Write-Warning "Os pacotes de busca e de leitura de ar
 & $python -m pip install --disable-pip-version-check -q -e ".[music]"
 if ($LASTEXITCODE -ne 0) { Write-Warning "Os pacotes de música não instalaram; o resto segue normalmente." }
 
+$llama = @((Join-Path $root "data\llama.cpp"), "$env:LOCALAPPDATA\llama.cpp") |
+    Where-Object { (Test-Path $_) -and (Get-ChildItem -Path $_ -Recurse -Filter "llama-server.exe" | Select-Object -First 1) }
+if (-not $llama) {
+    Step "llama.cpp (não encontrado neste usuário)"
+    & (Join-Path $PSScriptRoot "get-llama.ps1")
+}
+
 Step "Configuração (.env)"
 $envFile = Join-Path $root ".env"
 $backup = "$envFile.bak-" + (Get-Date -Format "yyyyMMdd-HHmmss")

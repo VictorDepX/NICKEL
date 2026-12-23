@@ -157,11 +157,12 @@ async def _doctor() -> int:
         line(health.get("ok", False), f"Ollama em {settings.llm_base_url}", "rode `ollama serve`")
         line(bool(health.get("model_present")), f"Modelo {settings.llm_model}", f"rode `ollama pull {settings.llm_model}`")
     elif health and health.get("provider") == "llamacpp":
-        from nickel.core.llama_runtime import start_command
+        from nickel.core.llama_runtime import missing_files, start_command
 
         managed = start_command(settings) is not None
         if managed and not health.get("ok"):
-            print(f"[ok] llama-server em {settings.llm_base_url} — desligado; o NICKEL liga no primeiro pedido")
+            reason = missing_files(settings)
+            line(reason is None, f"llama-server em {settings.llm_base_url} (desligado; liga no primeiro pedido)", reason or "")
         else:
             line(
                 health.get("ok", False),
@@ -211,6 +212,10 @@ async def _doctor() -> int:
     line(stt_ok, f"faster-whisper (STT {settings.stt_model}, {settings.stt_device})", extra("voice"))
     if stt_ok and settings.stt_device == "cuda" and not _has_cuda():
         line(False, "GPU NVIDIA para a transcrição", "não há CUDA aqui: use STT_DEVICE=cpu e STT_COMPUTE_TYPE=int8 no .env")
+    if settings.voice_enabled and module_available("sounddevice"):
+        from nickel.speech.recorder import has_microphone
+
+        line(has_microphone(), "Microfone", "nenhum ligado; conecte um (não precisa reiniciar o NICKEL)")
     # A GUI fala mesmo sem VOICE_ENABLED/WA_VOICE_REPLIES: a voz de saída é sempre checada.
     from nickel.services import TTS_CHOICES, resolve_tts_provider
 

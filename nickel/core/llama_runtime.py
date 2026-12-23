@@ -62,6 +62,23 @@ def start_command(settings: "Settings") -> list[str] | None:
     return command
 
 
+def missing_files(settings: "Settings") -> str | None:
+    """Motivo pelo qual o `start-llama.ps1` não conseguiria subir o servidor; None se está tudo no lugar."""
+    command = start_command(settings)
+    if command is None or str(START_SCRIPT) not in command:
+        return None
+    try:
+        result = subprocess.run(
+            [*command, "-Check"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=NO_WINDOW
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+    if result.returncode == 0:
+        return None
+    lines = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
+    return lines[-1] if lines else f"start-llama.ps1 saiu com código {result.returncode}"
+
+
 class LlamaRuntime:
     def __init__(
         self,
