@@ -4,6 +4,7 @@
 .DESCRIPTION
   Liga o `tailscale serve`: um endereço HTTPS da sua rede privada que repassa para 127.0.0.1. O NICKEL segue
   escutando só neste PC, nada vai para a internet aberta e nenhuma porta do roteador muda.
+  O HTTPS põe o nome do PC no registro público de certificados; o acesso continua fechado.
   Grava no .env o endereço e a sua conta; qualquer outra conta recebe "sem acesso". Reinicie o NICKEL depois.
 .EXAMPLE
   .\celular.ps1           # liga e mostra o endereço
@@ -47,7 +48,10 @@ $process = Start-Process $tailscale -ArgumentList "serve", "--bg", "$port" -NoNe
 $null = $process.Handle  # sem isto, o ExitCode vem vazio
 if (-not $process.WaitForExit(30000)) {
     $process.Kill()
-    throw "O Tailscale pede uma autorização sua: $((Get-Content $log, "$log.err") -join ' ')"
+    $link = [regex]::Match((Get-Content $log, "$log.err" -Raw) -join " ", "https://login\.tailscale\.com/\S+").Value
+    Write-Host "Falta liberar o Serve na sua conta do Tailscale. Abra $link, confirme e rode este script de novo."
+    Write-Host "Não ligue o Funnel: ele abriria o endereço para a internet."
+    exit 1
 }
 if ($process.ExitCode -ne 0) { throw "O Tailscale recusou: $((Get-Content $log, "$log.err") -join ' ')" }
 
