@@ -7,6 +7,7 @@
   Medido numa RX 6600 8 GB + 20 GB RAM: ~19 tok/s de geração e ~126 tok/s de prefill, VRAM ~7,5 GB. Use -NCpuMoe -1 (--cpu-moe) se faltar VRAM.
   -IdleSeconds N: ocioso por N segundos, o servidor tira o modelo da memória e o recarrega no pedido seguinte.
   -CacheRam (MiB) limita o cache de prompts; o padrão do llama-server é 8192 e ele chega a ocupar tudo.
+  -UBatch (tokens) é o lote de leitura do prompt. Medido em 23/12/2026: 141 tok/s com 512, 191 com 1024 e 221 com 2048. Reduza se faltar VRAM.
   -Vision carrega o mmproj na CPU: a VRAM já fica quase cheia com o modelo.
   O NICKEL chama este script sozinho no primeiro pedido (LLAMA_AUTOSTART). Use-o à mão só para testar.
   Sem mmap é o padrão (-Mmap liga). -NoMmap ainda é aceito, mas é obsoleto e não muda nada.
@@ -27,6 +28,7 @@ param(
     [int]$IdleSeconds = 0,
     [int]$CacheRam = 1024,
     [int]$Checkpoints = 8,
+    [int]$UBatch = 2048,
     [int]$ImageTokens = 280,
     [switch]$Check,   # só confere se o executável e os arquivos do modelo existem
     [switch]$KvQuant,
@@ -64,6 +66,8 @@ $serverArgs = @(
     "-c", $Ctx,
     "-np", 1,                 # um slot só: o contexto inteiro vai para a conversa atual
     "-ngl", 99,
+    "-b", 2048,
+    "-ub", $UBatch,          # lote de leitura: 2048 lê o prompt 57% mais rápido que o padrão (512)
     "--flash-attn", "on",
     "--jinja"                 # necessário para chamada de ferramentas (tool calling)
 )

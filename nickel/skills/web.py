@@ -49,7 +49,10 @@ def register(registry: ToolRegistry) -> None:
                 "Tente outras palavras uma vez; se falhar de novo, diga que não conseguiu conferir na internet."
             )
         return ToolResult(
-            True, f"{len(results)} resultado(s) para '{args['query']}'.", {"results": results}, max_chars=6000
+            True,
+            f"{len(results)} resultado(s) para '{args['query']}'.",
+            {"results": results, "citar": "Ponha na resposta o link de cada fonte usada: [título](url)."},
+            max_chars=6000,
         )
 
     @registry.add(
