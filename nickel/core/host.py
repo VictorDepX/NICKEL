@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import psutil
@@ -72,3 +74,23 @@ def kill_tree(pid: int, timeout: float = 5.0) -> bool:
         except psutil.Error:
             pass
     return True
+
+
+def running_program(names: tuple[str, ...], min_age: float = 5.0) -> str | None:
+    """Programa em execução cujo nome começa com um de `names`, fora os filhos do próprio NICKEL.
+
+    Pelo começo do nome: o MoneyPrinterTurbo usa o binário do imageio, `ffmpeg-win-x86_64-v7.1.exe`.
+    `min_age` ignora conversões curtas.
+    """
+    prefixes = tuple(name.lower() for name in names)
+    now = time.time()
+    for process in psutil.process_iter(["name", "ppid", "create_time"]):
+        name = (process.info["name"] or "").lower()
+        if (
+            prefixes
+            and name.startswith(prefixes)
+            and process.info["ppid"] != os.getpid()
+            and now - (process.info["create_time"] or now) >= min_age
+        ):
+            return process.info["name"]
+    return None

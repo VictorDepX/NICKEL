@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
 import textwrap
+import time
 import types
 
 import httpx
@@ -13,7 +15,7 @@ import pytest
 
 from conftest import run
 from nickel.config import Settings
-from nickel.core import llama_runtime
+from nickel.core import host, llama_runtime
 from nickel.core.db import Database
 from nickel.core.llama_runtime import LlamaError, LlamaRuntime, start_command
 from nickel.core.stores import AuditLog
@@ -235,3 +237,36 @@ def test_low_memory_keeps_the_model_off_and_says_why(tmp_path, monkeypatch, hand
 def test_low_memory_is_ignored_when_loaded_or_turned_off(tmp_path, monkeypatch, handler, changes):
     _low_ram(monkeypatch, 3)
     assert run(_managed(tmp_path, handler, **changes).ensure()) in {"ready", "sleeping"}
+
+
+def test_a_render_keeps_the_model_off(tmp_path, monkeypatch):
+    _low_ram(monkeypatch, 16)
+    monkeypatch.setattr(llama_runtime, "running_program", lambda names: "ffmpeg-win.exe")
+    with pytest.raises(LlamaError, match="vídeo sendo renderizado"):
+        run(_managed(tmp_path, _responses(health=404)).ensure())
+
+
+@pytest.mark.parametrize(
+    ("busy", "free_gb", "yields"), [(False, 8, True), (True, 8, False), (True, 0.5, True)],
+    ids=["livre", "respondendo", "respondendo sem RAM"],
+)
+def test_a_render_takes_the_model_out_of_memory(tmp_path, monkeypatch, busy, free_gb, yields):
+    _low_ram(monkeypatch, free_gb)
+    monkeypatch.setattr(llama_runtime, "running_program", lambda names: "ffmpeg")
+    runtime = _managed(tmp_path, _responses())
+    monkeypatch.setattr(runtime, "_stop", lambda: True)
+    assert run(runtime._yield_once(lambda: busy)) is yields
+    assert _statuses(runtime.audit) == (["stopped", "yielded"] if yields else [])
+
+
+def test_running_program_matches_by_prefix_and_ignores_own_children(monkeypatch):
+    def process(name, ppid, age):
+        return types.SimpleNamespace(info={"name": name, "ppid": ppid, "create_time": time.time() - age})
+
+    def seen(*processes):
+        monkeypatch.setattr(host.psutil, "process_iter", lambda attrs: processes)
+        return host.running_program(("ffmpeg",))
+
+    assert seen(process("FFmpeg-win-x86_64-v7.1.exe", 1, 60)) == "FFmpeg-win-x86_64-v7.1.exe"
+    assert seen(process("ffmpeg.exe", os.getpid(), 60)) is None  # conversão da própria fala
+    assert seen(process("ffmpeg.exe", 1, 1), process("chrome.exe", 1, 60)) is None

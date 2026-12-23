@@ -28,7 +28,7 @@ CATALOG: dict[str, EventSpec] = dict(
         _spec("whatsapp", "Mensagens recebidas e respondidas pelo canal WhatsApp.", ("received", "replied", "error"), ("type", "id", "chars", "voice", "detail"), "nickel/channels/whatsapp.py"),
         _spec("outbound", "Envio de mensagens proativas por um canal.", ("ok", "undelivered"), ("text",), "nickel/core/outbound.py"),
         _spec("reminder", "Disparo de lembretes: entregue ou perdido (venceu com o NICKEL desligado).", ("delivered", "missed"), ("id", "text", "due"), "nickel/skills/reminders.py"),
-        _spec("model", "Ciclo do modelo local: ligar, voltar do repouso e desligar.", ("starting", "waking", "ready", "stopped", "error"), ("port", "vision", "detail"), "nickel/core/llama_runtime.py"),
+        _spec("model", "Ciclo do modelo local: ligar, voltar do repouso e desligar; `yielded` = saiu da memória para um vídeo renderizar.", ("starting", "waking", "ready", "stopped", "yielded", "error"), ("port", "vision", "detail"), "nickel/core/llama_runtime.py"),
         _spec("index", "Índice de busca (notas, arquivos e memória): atualização, download do modelo de embeddings e vetores.", ("updated", "downloading", "ready", "error"), ("changed", "removed", "notes", "chunks", "pending", "embedded", "detail"), "nickel/core/library.py"),
         _spec("confirmation", "Ciclo de confirmação de ações sensíveis.", ("requested", "confirmed", "cancelled", "dropped"), ("id", "channel"), "nickel/core/agent.py"),
         _spec("tool", "Execução de ferramentas pelo agente.", ("start", "ok", "error"), ("arguments", "summary", "detail"), "nickel/core/agent.py"),

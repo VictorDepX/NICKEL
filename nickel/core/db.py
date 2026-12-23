@@ -156,6 +156,10 @@ class Database:
         rows = self.query(sql, params)
         return rows[0] if rows else None
 
+    def backup_to(self, target: sqlite3.Connection) -> None:
+        with self._lock:
+            self._conn.backup(target)
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

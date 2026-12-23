@@ -205,6 +205,11 @@ async def _doctor() -> int:
         else:
             ready = Embedder(settings.data_dir / "models" / "e5-small").downloaded
             line(ready, "Modelo de busca (e5-small, ~130 MB)", "o NICKEL baixa sozinho ao subir, ou rode `nickel notes --index`")
+    from nickel.core.maintenance import backups
+
+    if settings.backup_keep > 0:
+        copies = backups(settings.backup_dir)
+        line(bool(copies), f"Cópia do banco ({copies[0].name})" if copies else "Cópia do banco", "o NICKEL faz a primeira ao subir")
     from nickel.core.files import missing_packages
 
     line(not missing_packages(), "Leitura de PDF, DOCX, XLSX e PPTX", extra("files"))

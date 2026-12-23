@@ -45,6 +45,9 @@ class Settings:
     port: int = 8000
     data_dir: Path = Path("data")
     timezone: str = "America/Sao_Paulo"
+    backup_path: Path | None = None  # pasta das cópias do banco (padrão: data/backups)
+    backup_keep: int = 7  # cópias diárias guardadas (0 = não copia)
+    audit_days: int = 30  # dias de auditoria guardados (0 = tudo)
 
     # LLM: "ollama" (GPU local), "llamacpp" (llama-server local), "openai" (RunPod Serverless / vLLM / outro compatível)
     llm_provider: str = "ollama"
@@ -63,6 +66,7 @@ class Settings:
     llama_autostart: bool = True  # liga o llama-server local no primeiro pedido
     llama_idle_minutes: int = 20  # ocioso por esse tempo, o modelo sai da memória (0 = nunca)
     llama_min_free_gb: float = 12.0  # com menos RAM livre que isso, não liga o modelo (0 = não confere)
+    llama_yield_to: tuple[str, ...] = ("ffmpeg",)  # programas que tiram o modelo da memória (renderização de vídeo)
     llama_start_command: str | None = None  # substitui scripts/windows/start-llama.ps1
     agent_max_steps: int = 6
     agent_history_messages: int = 16
@@ -148,6 +152,10 @@ class Settings:
         return self.data_dir / "nickel.db"
 
     @property
+    def backup_dir(self) -> Path:
+        return self.backup_path or self.data_dir / "backups"
+
+    @property
     def media_dir(self) -> Path:
         return self.data_dir / "media"
 
@@ -168,6 +176,9 @@ class Settings:
             port=_int(env, "NICKEL_PORT", cls.port),
             data_dir=Path(_str(env, "NICKEL_DATA_DIR", "data")),
             timezone=_str(env, "NICKEL_TIMEZONE", cls.timezone),
+            backup_path=Path(_str(env, "BACKUP_DIR")).expanduser() if _str(env, "BACKUP_DIR") else None,
+            backup_keep=_int(env, "BACKUP_KEEP", cls.backup_keep),
+            audit_days=_int(env, "AUDIT_DAYS", cls.audit_days),
             llm_provider=_str(env, "LLM_PROVIDER", cls.llm_provider),
             llm_base_url=_str(env, "LLM_BASE_URL", cls.llm_base_url),
             llm_api_key=_str(env, "LLM_API_KEY"),
@@ -184,6 +195,7 @@ class Settings:
             llama_autostart=_bool(env, "LLAMA_AUTOSTART", cls.llama_autostart),
             llama_idle_minutes=_int(env, "LLAMA_IDLE_MINUTES", cls.llama_idle_minutes),
             llama_min_free_gb=_float(env, "LLAMA_MIN_FREE_GB", cls.llama_min_free_gb),
+            llama_yield_to=_list(env, "LLAMA_YIELD_TO") if env.get("LLAMA_YIELD_TO") is not None else cls.llama_yield_to,
             llama_start_command=_str(env, "LLAMA_START_COMMAND"),
             agent_max_steps=_int(env, "AGENT_MAX_STEPS", cls.agent_max_steps),
             agent_history_messages=_int(env, "AGENT_HISTORY_MESSAGES", cls.agent_history_messages),

@@ -20,6 +20,7 @@ from nickel.channels.hotkey import GlobalHotkey
 from nickel.channels.voice import VoiceController
 from nickel.channels.whatsapp import WhatsAppChannel, prune_media
 from nickel.config import Settings, load_settings
+from nickel.core import maintenance
 from nickel.core.agent import NO_FILE_TEXT, NO_IMAGE_TEXT, Agent, Turn
 from nickel.core.connectors import build_connectors
 from nickel.core.db import utcnow
@@ -161,8 +162,9 @@ def create_app(
             await services.stt.release_if_idle(STT_IDLE_SECONDS)
 
     async def prune_daily(stop: asyncio.Event) -> None:
-        """Anexos e fotos vencem em 30 dias mesmo que o servidor nunca reinicie."""
+        """Cópia do banco, limite da auditoria e anexos vencidos, mesmo que o servidor nunca reinicie."""
         while not stop.is_set():
+            await asyncio.to_thread(maintenance.daily, services.db, settings)
             try:
                 if services.files is not None:
                     await asyncio.to_thread(services.files.prune)
@@ -189,6 +191,8 @@ def create_app(
             workers.append(asyncio.create_task(memory_sampler.run(stop)))
         if background and hasattr(services.stt, "release_if_idle"):
             workers.append(asyncio.create_task(release_stt(stop)))
+        if background and services.llama is not None:
+            workers.append(asyncio.create_task(services.llama.yield_to_renders(stop, lambda: agent.busy)))
         if background and voice.available:
             await hotkey.start()
         async def announce_health() -> None:

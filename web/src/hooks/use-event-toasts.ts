@@ -35,6 +35,8 @@ export function useEventToasts() {
         });
       } else if (event.kind === "model" && event.status === "error") {
         toast.error(`O modelo não ligou: ${event.detail?.detail ?? "erro desconhecido"}`);
+      } else if (event.kind === "model" && event.status === "yielded") {
+        toast(`O modelo saiu da memória para o vídeo renderizar (${event.detail?.detail ?? "ffmpeg"}).`);
       }
     }
     if (fresh.some((e) => e.kind === "reminder")) {

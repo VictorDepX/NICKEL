@@ -11,7 +11,8 @@ Fotos exigem o mmproj, que ocupa mais ~1,5 GB de RAM num PC em que o modelo já 
 servidor sobe sem ele e só é reiniciado com visão quando chega uma foto; no repouso seguinte, volta sem.
 
 Carregar o modelo sem RAM livre esgota a memória virtual do Windows e trava o PC inteiro. Antes de ligar ou
-acordar o modelo, `LLAMA_MIN_FREE_GB` é conferido, e o pedido falha com o motivo.
+acordar o modelo, `LLAMA_MIN_FREE_GB` é conferido, e o pedido falha com o motivo. Se uma renderização de vídeo
+(`LLAMA_YIELD_TO`) começa com o modelo já ligado, `yield_to_renders` o tira da memória.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -29,7 +31,7 @@ from urllib.parse import urlsplit
 import httpx
 import psutil
 
-from nickel.core.host import NO_WINDOW, kill_tree, listener
+from nickel.core.host import NO_WINDOW, kill_tree, listener, running_program
 
 if TYPE_CHECKING:  # pragma: no cover
     from nickel.config import Settings
@@ -40,6 +42,8 @@ log = logging.getLogger(__name__)
 START_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "start-llama.ps1"
 START_TIMEOUT = 240.0  # segundos: a carga leva de 30 s a 2 min
 POLL = 0.5
+RENDER_POLL = 5.0
+CRITICAL_FREE_GB = 1.0  # abaixo disso, nem espera o turno em curso terminar
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _PROVIDERS = {"llamacpp", "llama.cpp", "llama-server"}
 
@@ -147,7 +151,7 @@ class LlamaRuntime:
         async with self._lock:  # duas mensagens juntas não sobem dois servidores
             state = await self.state()
             if state in {"off", "sleeping"}:
-                self._check_memory()
+                await self._check_room()
             if state in {"ready", "sleeping"} and not self._wrong_vision(state, vision):
                 return state
             started = time.monotonic()
@@ -202,17 +206,42 @@ class LlamaRuntime:
         await self._client.aclose()
 
     # ---------------------------------------------------------------- internos
-    def _check_memory(self) -> None:
+    async def _rendering(self) -> str | None:
+        """Nome do programa de vídeo em execução (de fora do NICKEL), ou None."""
+        if not self.settings.llama_yield_to or str(START_SCRIPT) not in (self.command or []):
+            return None
+        return await asyncio.to_thread(running_program, self.settings.llama_yield_to)
+
+    async def yield_to_renders(self, stop: asyncio.Event, busy: Callable[[], bool]) -> None:
+        """Vigia as renderizações: o modelo e um vídeo não cabem juntos na RAM."""
+        while not stop.is_set():
+            await asyncio.sleep(RENDER_POLL)
+            try:
+                await self._yield_once(busy)
+            except Exception:
+                log.exception("falha ao vigiar renderizações")
+
+    async def _yield_once(self, busy: Callable[[], bool]) -> bool:
+        program = await self._rendering()
+        if program is None or await self.state() not in {"ready", "starting"}:
+            return False
+        if busy() and _free_gb() > CRITICAL_FREE_GB:
+            return False  # deixa a resposta em curso terminar
+        if not await self.stop():
+            return False
+        self.audit.record("model", self.settings.llm_model, "yielded", {"detail": program})
+        return True
+
+    async def _check_room(self) -> None:
         needed = self.settings.llama_min_free_gb
-        if needed <= 0 or str(START_SCRIPT) not in (self.command or []):
+        if str(START_SCRIPT) not in (self.command or []):
             return
-        free = psutil.virtual_memory().available / 2**30
-        if free >= needed:
+        if program := await self._rendering():
+            detail = f"há um vídeo sendo renderizado ({program}), e os dois não cabem na RAM. Peça de novo quando ele acabar"
+        elif needed > 0 and (free := _free_gb()) < needed:
+            detail = f"faltou RAM: há {_gb(free)} GB livres e ele precisa de {_gb(needed)}. Feche programas pesados"
+        else:
             return
-        detail = (
-            f"faltou RAM: há {_gb(free)} GB livres e ele precisa de {_gb(needed)}. "
-            "Feche programas pesados ou espere a renderização de vídeo acabar"
-        )
         self.audit.record("model", self.settings.llm_model, "error", {"detail": detail})
         raise LlamaError(detail)
 
@@ -264,6 +293,10 @@ class LlamaRuntime:
                 log.warning("O processo do llama-server demorou para encerrar.")
         self._process = None
         return stopped
+
+
+def _free_gb() -> float:
+    return psutil.virtual_memory().available / 2**30
 
 
 def _gb(value: float) -> str:
