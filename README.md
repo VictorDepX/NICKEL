@@ -22,7 +22,7 @@ Um modelo de 26 bilhões de parâmetros em uma placa de 8 GB, com acesso às sua
 
 ## O que ele faz
 
-| | |
+| Função | Como |
 |---|---|
 | **Responde com as suas notas** | Busca por significado no vault do Obsidian; a resposta mostra quando ele leu uma nota |
 | **Pesquisa na internet** | Busca, abre páginas quando precisa e responde com o link das fontes |
@@ -58,7 +58,7 @@ Também toca Spotify, identifica músicas, envia e-mail, cria eventos na agenda 
 
 Medido em 23/12/2026 num PC com RX 6600 (8 GB), 20 GB de RAM e SSD NVMe:
 
-| | |
+| Medida | Resultado |
 |---|---|
 | Escrita | 16 a 28 tokens por segundo, conforme o texto |
 | Ligar o modelo | ~27 s |
@@ -81,6 +81,7 @@ pip install -e ".[all]"
 
 .\scripts\windows\get-llama.ps1                # llama.cpp
 .\scripts\windows\get-model.ps1 -WithVision    # Gemma 4 em D:\models (~14 GB)
+.\scripts\windows\get-model.ps1 -OnlyMtp       # acelera a escrita (~460 MB)
 copy .env.example .env                          # ajuste conforme o guia
 
 nickel doctor                                   # mostra o que falta
@@ -123,7 +124,7 @@ flowchart LR
     agente --> ferramentas
 ```
 
-Cada pedido passa pelo agente, que monta o contexto, chama o modelo e executa as ferramentas que ele pedir. As que têm efeito fora do PC esperam a sua confirmação. Tudo vira evento na auditoria, que alimenta o Monitor ao vivo.
+Cada pedido passa pelo agente, que monta o contexto, chama o modelo e executa as ferramentas que ele pedir. E-mail, eventos da agenda, rotinas e memória esperam a sua confirmação. Tudo vira evento na auditoria, que alimenta o Monitor ao vivo.
 
 - **Um modelo grande numa placa pequena.** O Gemma 4 26B é um MoE: parte das camadas fica na RAM e o resto na placa. Um modelo auxiliar (MTP) rascunha as próximas palavras e deixou a escrita 40% mais rápida na avaliação.
 - **Áreas de trabalho.** Perfis em Markdown com instruções, ferramentas e pasta de notas próprias, sobre o mesmo modelo. Veja [`workspaces/`](workspaces/README.md).
@@ -142,7 +143,7 @@ O modelo, as conversas, as notas e o índice ficam no PC, e o servidor escuta s�
 
 ## Documentação
 
-| | |
+| Página | Conteúdo |
 |---|---|
 | [Uso](docs/uso.md) | Funções, comandos, celular, Claude e Monitor |
 | [Integrações](docs/integracoes.md) | Google, Spotify, Obsidian, WhatsApp e vozes |
