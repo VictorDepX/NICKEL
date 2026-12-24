@@ -1,6 +1,6 @@
 import { Link, useLocation, useNavigate } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bell, Brain, CalendarClock, Home, Activity, MessageSquare, PanelLeft, Plug, type LucideIcon } from "lucide-react";
+import { Bell, Brain, CalendarClock, Home, Activity, MessageSquare, PanelLeft, Plug, Settings2, type LucideIcon } from "lucide-react";
 import { activateWorkspace } from "@/lib/api";
 import { useAppState } from "@/hooks/use-app-state";
 import { useReminders, useWorkspaces, WORKSPACES_KEY, REMINDERS_KEY } from "@/hooks/use-shell-data";
@@ -36,6 +36,7 @@ const NAV: NavEntry[] = [
   { to: "/memoria", label: "Memória", icon: Brain },
   { to: "/monitor", label: "Monitor", icon: Activity },
   { to: "/conectores", label: "Conectores", icon: Plug },
+  { to: "/configuracoes", label: "Configurações", icon: Settings2 },
 ];
 
 const FIXED_SWATCHES: Record<string, string> = {

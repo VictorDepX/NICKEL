@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BrainIcon, MicIcon, PaperclipIcon, SearchIcon, SquareIcon, SquarePenIcon, Volume2Icon } from "lucide-react";
+import { BrainIcon, GhostIcon, MicIcon, PaperclipIcon, SearchIcon, SquareIcon, SquarePenIcon, Volume2Icon } from "lucide-react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import {
@@ -24,6 +24,7 @@ import { ChatMessage, NO_FILE_TEXT, NO_IMAGE_TEXT, VOICE_OFF_TITLE } from "@/com
 import { FileDraft } from "@/components/chat/file-chips";
 import { ImageDraft } from "@/components/chat/image-draft";
 import { ConfirmationCard } from "@/components/chat/confirmation-card";
+import { PromptMenu, usePromptMenu } from "@/components/chat/prompt-menu";
 import { StatusLine, useNow } from "@/components/chat/status-line";
 import { TurnActivity } from "@/components/chat/turn-activity";
 import { VoiceBar } from "@/components/chat/voice-bar";
@@ -48,7 +49,9 @@ import { useImageDraft } from "@/hooks/use-image-draft";
 import { useResolvePending } from "@/hooks/use-resolve-pending";
 import { CONVERSATIONS_KEY, PENDING_KEY, useConversations, usePending, useWorkspaces } from "@/hooks/use-shell-data";
 import {
+  ApiError,
   createConversation,
+  discardConversation,
   getMessages,
   getPreferences,
   sendChat,
@@ -57,12 +60,13 @@ import {
   toggleVoice,
   ttsSpeak,
   ttsStop,
+  type SavedPrompt,
   type StoredMessage,
 } from "@/lib/api";
 import { activityPlacement, lastServerId, pendingLocals, turnAnchor, turnView, type LocalMessage } from "@/lib/chat-turn";
 import { AWAY, canReadHere, readHere } from "@/lib/device";
 import { chatStatus, type AuditEvent } from "@/lib/monitor-core";
-import { MESSAGES_KEY, NEW_CHAT, chatPath, handoff, readThink, writeThink } from "@/lib/conversa-prefs";
+import { MESSAGES_KEY, NEW_CHAT, chatPath, handoff, isTemporary, readThink, writeThink } from "@/lib/conversa-prefs";
 import { FILE_EXTENSIONS, documentFiles } from "@/lib/files";
 import { imageFiles, type DraftImage } from "@/lib/images";
 import { cn } from "@/lib/utils";
@@ -119,11 +123,24 @@ function ErrorCard({ title, message }: { title: string; message: string }) {
 /** Cada conversa é uma tela nova: rascunho, erro e resposta em curso não passam de uma para a outra. */
 export default function Conversa() {
   const { chat } = useParams();
+  // Sair da conversa temporária, ou fechar a aba, apaga o que ela tinha.
+  useEffect(() => {
+    if (!chat || !isTemporary(chat)) return;
+    const discard = () => void discardConversation(chat);
+    window.addEventListener("pagehide", discard);
+    return () => {
+      window.removeEventListener("pagehide", discard);
+      // Remontagem na mesma tela não é saída: o endereço ainda é o dela.
+      setTimeout(() => window.location.hash.endsWith(chat) || discard());
+    };
+  }, [chat]);
   return <Chat key={chat ?? ""} chat={chat ?? null} />;
 }
 
 function Chat({ chat }: { chat: string | null }) {
   const isNew = chat === NEW_CHAT;
+  const [wantTemporary, setWantTemporary] = useState(false);
+  const temporary = isNew ? wantTemporary : isTemporary(chat);
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
@@ -178,7 +195,7 @@ function Chat({ chat }: { chat: string | null }) {
   }, [state, now, chat]);
 
   const { data: conversations } = useConversations(workspaceId || undefined);
-  const title = isNew ? "Nova conversa" : conversations?.find((row) => row.id === chat)?.title;
+  const title = temporary ? "Conversa temporária" : isNew ? "Nova conversa" : conversations?.find((row) => row.id === chat)?.title;
 
   const server = useMemo(
     () => (messages.data ?? []).filter((m) => hiddenFrom === null || m.id < hiddenFrom),
@@ -231,7 +248,7 @@ function Chat({ chat }: { chat: string | null }) {
   /** Fotos e documentos do seletor, do soltar ou do colar. */
   const attach = (list: File[]) => {
     const pictures = imageFiles(list);
-    if (pictures.length && noVision) toast.warning("O modelo está sem visão (LLM_VISION no .env).");
+    if (pictures.length && noVision) toast.warning("O modelo está sem visão (ligue “Aceitar fotos” nas Configurações).");
     else if (pictures.length) void photos.add(pictures);
     void documents.add(list);
   };
@@ -290,7 +307,7 @@ function Chat({ chat }: { chat: string | null }) {
     if (isNew) {
       setSending(true);
       try {
-        const created = await createConversation();
+        const created = await createConversation(temporary);
         handoff.draft = { text: value, images, files };
         navigate(chatPath(created.id), { replace: true });
       } catch (err) {
@@ -327,6 +344,23 @@ function Chat({ chat }: { chat: string | null }) {
     setText(message.content === NO_IMAGE_TEXT || message.content === NO_FILE_TEXT ? "" : message.content);
     textarea.current?.focus();
   };
+
+  const usePrompt = (saved: SavedPrompt) => {
+    setText(saved.text);
+    const blank = /\[[^\]\n]+\]/.exec(saved.text);
+    requestAnimationFrame(() => {
+      textarea.current?.focus();
+      if (blank) textarea.current?.setSelectionRange(blank.index, blank.index + blank[0].length);
+    });
+  };
+  const areas = (workspaces?.items ?? []).flatMap((w) => [w.id, w.name, ...w.aliases]);
+  const prompts = usePromptMenu(text, chat ? [] : areas, usePrompt); // comandos de área só valem na conversa contínua
+
+  // Recarregar a página apaga a temporária: o endereço dela leva a uma conversa nova.
+  const gone = isTemporary(chat) && messages.error instanceof ApiError && messages.error.status === 404 && !sending;
+  useEffect(() => {
+    if (gone) navigate(chatPath(NEW_CHAT), { replace: true });
+  }, [gone, navigate]);
 
   // Primeira mensagem de uma conversa recém-criada (vem da tela "Nova conversa").
   useEffect(() => {
@@ -400,17 +434,30 @@ function Chat({ chat }: { chat: string | null }) {
           >
             <SearchIcon aria-hidden="true" />
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-11 text-muted-foreground md:size-9"
-            aria-label="Nova conversa"
-            title="Nova conversa"
-            disabled={isNew}
-            onClick={() => navigate(chatPath(NEW_CHAT))}
-          >
-            <SquarePenIcon aria-hidden="true" />
-          </Button>
+          {isNew ? null : (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-11 text-muted-foreground md:size-9"
+              aria-label="Nova conversa"
+              title="Nova conversa"
+              onClick={() => navigate(chatPath(NEW_CHAT))}
+            >
+              <SquarePenIcon aria-hidden="true" />
+            </Button>
+          )}
+          {isNew ? (
+            <Toggle
+              pressed={wantTemporary}
+              onPressedChange={setWantTemporary}
+              className={TOGGLE_PILL}
+              aria-label="Conversa temporária"
+              title="Não fica no histórico, na busca nem na memória"
+            >
+              <GhostIcon aria-hidden="true" />
+              <span className="hidden sm:inline">Temporária</span>
+            </Toggle>
+          ) : null}
           <Toggle
             pressed={think}
             onPressedChange={(value) => {
@@ -437,6 +484,12 @@ function Chat({ chat }: { chat: string | null }) {
           </Toggle>}
         </div>
       </header>
+
+      {temporary ? (
+        <p role="status" className="flex items-center justify-center gap-2 border-b border-border-soft bg-muted/50 px-4 py-2 text-center text-xs text-muted-foreground">
+          Não entra no histórico, na busca nem na memória. Sair desta tela apaga a conversa.
+        </p>
+      ) : null}
 
       <Conversation className="min-h-0">
         <ConversationContent className="mx-auto w-full max-w-3xl gap-6 px-4 py-6 md:px-6">
@@ -505,6 +558,7 @@ function Chat({ chat }: { chat: string | null }) {
             </Button>
           </div>
         ) : null}
+        {prompts.open ? <PromptMenu {...prompts} /> : null}
         <PromptInput
           onSubmit={handleSubmit}
           onDragOver={(e) => {
@@ -524,6 +578,8 @@ function Chat({ chat }: { chat: string | null }) {
               aria-label="Mensagem para o NICKEL"
               value={text}
               onChange={(e) => setText(e.currentTarget.value)}
+              onKeyDown={prompts.onKeyDown}
+              {...prompts.field}
               onPaste={(e) => {
                 const files = Array.from(e.clipboardData?.files ?? []);
                 // Copiar células do Excel traz texto e uma imagem: nesse caso, o que se quer é o texto.
@@ -580,7 +636,7 @@ function Chat({ chat }: { chat: string | null }) {
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {attachFull ? "Limite de anexos desta mensagem" : noVision ? "Anexe um arquivo (fotos exigem LLM_VISION no .env)" : "Anexe, cole ou solte fotos e arquivos"}
+                  {attachFull ? "Limite de anexos desta mensagem" : noVision ? "Anexe um arquivo (para fotos, ligue “Aceitar fotos” nas Configurações)" : "Anexe, cole ou solte fotos e arquivos"}
                 </TooltipContent>
               </Tooltip>
             </PromptInputTools>

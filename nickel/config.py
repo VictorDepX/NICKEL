@@ -40,6 +40,9 @@ def _list(env: Mapping[str, str], key: str) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class Settings:
+    # Valores do `.env` que a tela Configurações trocou (ver nickel/core/tuning.py)
+    env_values: dict[str, object] = field(default_factory=dict, compare=False, repr=False, kw_only=True)
+
     # Geral
     host: str = "127.0.0.1"
     port: int = 8000
@@ -274,4 +277,6 @@ def load_settings(env_file: str | Path | None = ".env") -> Settings:
         from dotenv import load_dotenv
 
         load_dotenv(env_file, override=False)
-    return Settings.from_env()
+    from nickel.core import tuning
+
+    return tuning.apply(Settings.from_env())

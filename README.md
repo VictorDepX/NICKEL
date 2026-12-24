@@ -71,6 +71,17 @@ Reinicie o NICKEL, abra o endereço no Chrome do celular e use *Adicionar à tel
 
 No celular, "Ouvir" usa a voz do próprio aparelho. O microfone e "Falar respostas" somem, porque ligariam os do PC: para ditar, use o microfone do teclado.
 
+### No Claude
+
+O NICKEL também é um servidor MCP: com ele, o app do Claude neste PC lista, cria e cancela lembretes, busca, lê e cria notas, e vê a sua memória. O modelo local não é ligado.
+
+```powershell
+.venv\Scripts\python.exe -m nickel mcp --instalar   # registra no app do Claude (guarda uma cópia do arquivo)
+.venv\Scripts\python.exe -m nickel mcp --remover    # tira o registro
+```
+
+Feche e abra o app do Claude depois. O NICKEL precisa estar aberto. O que o Claude ler vai para os servidores da Anthropic, como qualquer mensagem da conversa.
+
 ## Requisitos (Linux)
 
 - Linux com GPU NVIDIA de 24 GB (o `qwen3.6:27b` ocupa ~19 GB).
@@ -135,6 +146,12 @@ As notas vão para `Pessoal/Pensamentos/` no vault (`OBSIDIAN_NOTES_DIR`).
 Confirmações podem ser respondidas no WhatsApp, pela voz ou na UI. Política completa: [`docs/Nickel/policy_confirmation.md`](docs/Nickel/policy_confirmation.md).
 
 Comandos: `nickel up` · `nickel down` · `nickel serve` · `nickel listen` · `nickel notes` · `nickel eval` · `nickel chat` (texto no terminal) · `nickel doctor` · `nickel keys` · `nickel audit`.
+
+### Na GUI
+
+- **Prompts salvos:** digite `/` no campo da conversa e escolha. Crie e edite em *Configurações*. Um trecho entre colchetes já vem selecionado.
+- **Conversa temporária:** em *Nova conversa*, ligue *Temporária*. As mensagens ficam só na RAM, a memória não é lida nem gravada, e sair da tela apaga tudo, inclusive o rastro no Monitor. Ações confirmadas (um lembrete criado, por exemplo) continuam valendo.
+- **Configurações:** os ajustes do dia a dia, gravados em `data/ajustes.json` por cima do `.env`. Chaves, pastas e endereços continuam só no `.env`.
 
 ## Monitor e auditoria
 

@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable
 from nickel.config import Settings
 from nickel.core.db import Database
 from nickel.core.llm import LLMClient, make_cloud_llm, make_llm
+from nickel.core.prompts import PromptStore
 from nickel.core.stores import (
     AuditLog,
     ConversationStore,
@@ -68,6 +69,7 @@ class Services:
     files: Any = None  # anexos da Conversa
     web: Any = None  # pesquisa e leitura de páginas; None = desligada ou sem os pacotes
     routines: Any = None  # rotinas agendadas (RoutineStore)
+    prompts: Any = None  # prompts salvos (PromptStore)
     stt: Any = None
     tts: Any = None
     recorder: Any = None
@@ -96,7 +98,17 @@ class Services:
             llm=llm,
             state=state,
             workspaces=WorkspaceManager.from_settings(settings, state),
+            prompts=PromptStore(db),
         )
+
+    def retune_web(self) -> None:
+        """Liga ou desliga a pesquisa conforme o ajuste. O estado da pesquisa em uso se mantém."""
+        if not self.settings.web_search:
+            self.web = None
+        elif self.web is None and module_available("ddgs") and module_available("trafilatura"):
+            from nickel.integrations.web import WebClient
+
+            self.web = WebClient()
 
     async def tts_status(self, *, ttl: float = 30.0, timeout: float = 6.0) -> dict[str, Any]:
         """Estado da voz de saída para `/api/state`: cache de `ttl` s e nunca espera mais que `timeout` s."""
@@ -303,10 +315,7 @@ def build_services(settings: Settings, llm: LLMClient | None = None) -> Services
     services.library = Library.from_settings(settings, services.obsidian, services.audit)
     services.files = FileStore(settings, services.db, services.library)
 
-    if settings.web_search and module_available("ddgs") and module_available("trafilatura"):
-        from nickel.integrations.web import WebClient
-
-        services.web = WebClient()
+    services.retune_web()
     services.routines = RoutineStore(services.db, settings.timezone)
 
     if module_available("faster_whisper"):

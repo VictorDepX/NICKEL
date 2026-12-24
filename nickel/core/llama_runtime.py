@@ -132,6 +132,13 @@ class LlamaRuntime:
         command = start_command(settings)
         return cls(settings, audit, command=command) if command else None
 
+    def retune(self) -> None:
+        """Refaz o comando depois de uma mudança na tela Configurações. Vale na próxima vez que o modelo ligar."""
+        if str(START_SCRIPT) in (self.command or []):
+            self.command = start_command(self.settings) or self.command
+            self.vision_on_demand = self.settings.llm_vision
+            self._mtp = self.settings.llama_mtp
+
     @property
     def log_path(self) -> Path:
         return self.settings.data_dir / "logs" / "llama.log"

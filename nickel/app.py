@@ -21,7 +21,7 @@ from nickel.channels.hotkey import GlobalHotkey
 from nickel.channels.voice import VoiceController
 from nickel.channels.whatsapp import WhatsAppChannel, prune_media
 from nickel.config import Settings, load_settings
-from nickel.core import maintenance
+from nickel.core import maintenance, tuning
 from nickel.core.agent import NO_FILE_TEXT, NO_IMAGE_TEXT, Agent, Turn
 from nickel.core.connectors import build_connectors
 from nickel.core.db import utcnow
@@ -29,11 +29,13 @@ from nickel.core.events import CATALOG, PHASE_LABELS, PHASES
 from nickel.core.files import MAX_BYTES as MAX_FILE_BYTES, MAX_FILES, MIMES as FILE_MIMES, FileError
 from nickel.core.images import MIMES, ImageError, media_file, read_images, save_images
 from nickel.core.llama_runtime import LlamaError
+from nickel.core.prompts import PromptError
 from nickel.core.report import render_conversation, render_run_report
 from nickel.core.trace import new_run_id, run_scope
 from nickel.core.routines import RoutineError, RoutineRunner
 from nickel.core.skills import ToolRegistry
 from nickel.core.sysmon import MemorySampler
+from nickel.mcp_server import EXPOSED
 from nickel.services import SPEECH_MAX_CHARS, Services, build_services
 from nickel.skills import build_registry
 from nickel.skills.reminders import REPEATS, format_local, parse_when_or_clock
@@ -112,6 +114,7 @@ def create_app(
     background: bool = True,
 ) -> FastAPI:
     settings = settings or (services.settings if services else load_settings())
+    tuning.apply(settings)
     services = services or build_services(settings)
     registry = registry or build_registry()
     agent = Agent(services, registry)
@@ -344,8 +347,9 @@ def create_app(
         return services.conversations.list(selected.id)
 
     @app.post("/api/conversations", status_code=201)
-    async def create_conversation() -> dict[str, Any]:
-        return services.conversations.create(services.workspaces.active().id)
+    async def create_conversation(temporary: bool = False) -> dict[str, Any]:
+        store = services.conversations
+        return (store.create_temporary if temporary else store.create)(services.workspaces.active().id)
 
     @app.get("/api/conversations/search")
     async def search_conversations(q: str = "") -> list[dict[str, Any]]:
@@ -377,6 +381,9 @@ def create_app(
     @app.delete("/api/conversations/{conversation}")
     async def delete_conversation(conversation: str) -> dict[str, bool]:
         conversation_row(conversation)
+        if services.conversations.is_temporary(conversation):
+            await agent.close_temporary(conversation)
+            return {"deleted": True}
         return {"deleted": services.conversations.delete(conversation)}
 
     @app.get("/api/conversations/{conversation}/export.md")
@@ -745,6 +752,58 @@ def create_app(
     async def run_routine(routine_id: int) -> dict[str, bool]:
         spawn(routines.execute(routine_row(routine_id)))
         return {"accepted": True}
+
+    # ------------------------------------------------------------------ Prompts salvos
+    @app.get("/api/prompts")
+    async def list_prompts() -> list[dict[str, Any]]:
+        return services.prompts.all()
+
+    def save_prompt(payload: dict[str, Any], prompt_id: int | None = None) -> dict[str, Any]:
+        try:
+            return services.prompts.save(payload.get("title"), payload.get("text"), prompt_id)
+        except PromptError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/api/prompts", status_code=201)
+    async def create_prompt(payload: dict[str, Any]) -> dict[str, Any]:
+        return save_prompt(payload)
+
+    @app.put("/api/prompts/{prompt_id}")
+    async def update_prompt(prompt_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        if services.prompts.get(prompt_id) is None:
+            raise HTTPException(404, "Este prompt não existe mais.")
+        return save_prompt(payload, prompt_id)
+
+    @app.delete("/api/prompts/{prompt_id}")
+    async def delete_prompt(prompt_id: int) -> dict[str, bool]:
+        return {"deleted": services.prompts.delete(prompt_id)}
+
+    # ------------------------------------------------------------------ Configurações
+    @app.get("/api/settings")
+    async def get_settings() -> dict[str, Any]:
+        return {"items": tuning.describe(settings), "remote": settings.remote_host}
+
+    @app.patch("/api/settings")
+    async def change_settings(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            changed = await asyncio.to_thread(tuning.change, settings, payload)
+        except tuning.TuningError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        services.retune_web()
+        if services.llama is not None:
+            services.llama.retune()
+        return {"items": tuning.describe(settings), "remote": settings.remote_host, "when": "model" if any(f.when == "model" for f in changed) else "now"}
+
+    # ------------------------------------------------------------------ Ferramentas para o servidor MCP
+    @app.post("/api/tools/call")
+    async def call_tool(payload: dict[str, Any]) -> dict[str, Any]:
+        name, arguments = str(payload.get("tool") or ""), payload.get("arguments") or {}
+        if name not in EXPOSED:
+            raise HTTPException(404, f"Ferramenta não oferecida: {name}.")
+        if not isinstance(arguments, dict):
+            raise HTTPException(422, "Envie os argumentos como objeto.")
+        result = await agent.call_tool(name, arguments, channel="claude")
+        return {"ok": result.ok, "summary": result.summary, "data": result.data}
 
     @app.get("/api/audit")
     async def audit(limit: int = 80) -> list[dict[str, Any]]:

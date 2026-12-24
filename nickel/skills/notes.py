@@ -10,7 +10,7 @@ from nickel.core.library import RESCAN_SECONDS, snippet
 from nickel.core.skills import ToolContext, ToolRegistry, ToolResult
 from nickel.integrations.obsidian import KINDS
 
-_SOURCES = {"whatsapp": "whatsapp", "voice": "voz", "ui": "ui"}
+_SOURCES = {"whatsapp": "whatsapp", "voice": "voz", "ui": "ui", "claude": "claude"}
 
 
 def _available(services) -> bool:

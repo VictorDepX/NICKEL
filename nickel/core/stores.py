@@ -21,6 +21,9 @@ log = logging.getLogger(__name__)
 MAIN_CONVERSATION = "main"
 TITLE_CHARS = 60
 MAX_TEXT_LIMIT = 4000
+TEMPORARY = "t-"  # começo do id das conversas temporárias
+TEMPORARY_IDS = 10**12  # numeração própria, longe da do banco
+TEMPORARY_AGE = timedelta(hours=24)
 PROGRESS_MAX_AGE = timedelta(hours=1)  # idade a partir da qual `reasoning/progress` órfão é apagado no startup
 
 
@@ -58,10 +61,37 @@ class ConversationStore:
 
     Cada área tem uma conversa contínua (`Workspace.conversation`), usada por WhatsApp, voz e lembretes, que
     não aparece em `conversations`. As conversas avulsas, criadas na GUI, têm uma linha lá.
+    As temporárias existem só na memória: as mensagens nunca chegam ao banco, e tudo some ao fechar.
     """
 
     def __init__(self, db: Database) -> None:
         self.db = db
+        self._temporary: dict[str, tuple[dict[str, Any], list[StoredMessage]]] = {}
+        self._temporary_id = TEMPORARY_IDS
+        self._forget_runs("chat LIKE ?", TEMPORARY + "%")  # sobras de uma queda com conversa temporária aberta
+
+    # -- temporárias
+    @staticmethod
+    def is_temporary(conversation: str | None) -> bool:
+        return bool(conversation) and conversation.startswith(TEMPORARY)
+
+    def create_temporary(self, workspace: str) -> dict[str, Any]:
+        limit = iso(utcnow() - TEMPORARY_AGE)
+        for old in [key for key, (row, _) in self._temporary.items() if row["updated_at"] < limit]:
+            self.delete(old)
+        now = iso(utcnow())
+        row = {"id": f"{TEMPORARY}{uuid.uuid4().hex[:12]}", "workspace": workspace, "title": "Conversa temporária", "created_at": now, "updated_at": now}
+        self._temporary[row["id"]] = (row, [])
+        return row
+
+    def _forget_runs(self, where: str, value: str) -> None:
+        """Apaga da auditoria as execuções de uma conversa: elas guardam o raciocínio e os pedidos às ferramentas."""
+        self.db.delete(
+            "DELETE FROM audit WHERE run_id IN (SELECT run_id FROM ("
+            "SELECT run_id, json_extract(detail, '$.chat') AS chat FROM audit WHERE kind = 'turn' AND status = 'start')"
+            f" WHERE run_id IS NOT NULL AND {where})",
+            (value,),
+        )
 
     # -- mensagens
     def add(
@@ -74,6 +104,14 @@ class ConversationStore:
         conversation: str = MAIN_CONVERSATION,
     ) -> int:
         now = iso(utcnow())
+        if self.is_temporary(conversation):
+            if conversation not in self._temporary:
+                return 0  # fechada enquanto o modelo respondia
+            row, messages = self._temporary[conversation]
+            self._temporary_id += 1
+            row["updated_at"] = now
+            messages.append(StoredMessage(self._temporary_id, channel, role, content, list(attachments or []), now))
+            return self._temporary_id
         message_id = self.db.execute(
             "INSERT INTO messages (conversation, channel, role, content, attachments, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
@@ -87,19 +125,28 @@ class ConversationStore:
         return message_id
 
     def count(self, conversation: str = MAIN_CONVERSATION) -> int:
+        if self.is_temporary(conversation):
+            return len(self._temporary_messages(conversation))
         rows = self.db.query(
             "SELECT COUNT(*) AS n FROM messages WHERE conversation = ? AND hidden = 0", (conversation,)
         )
         return int(rows[0]["n"]) if rows else 0
 
     def recent(self, limit: int, conversation: str = MAIN_CONVERSATION) -> list[StoredMessage]:
+        if self.is_temporary(conversation):
+            return self._temporary_messages(conversation)[-limit:] if limit > 0 else []
         rows = self.db.query(
             "SELECT * FROM messages WHERE conversation = ? AND hidden = 0 ORDER BY id DESC LIMIT ?",
             (conversation, limit),
         )
         return [_message(row) for row in reversed(rows)]
 
+    def _temporary_messages(self, conversation: str) -> list[StoredMessage]:
+        return self._temporary[conversation][1] if conversation in self._temporary else []
+
     def message(self, message_id: int, conversation: str) -> StoredMessage | None:
+        if self.is_temporary(conversation):
+            return next((item for item in self._temporary_messages(conversation) if item.id == message_id), None)
         row = self.db.query_one(
             "SELECT * FROM messages WHERE id = ? AND conversation = ? AND hidden = 0", (message_id, conversation)
         )
@@ -107,6 +154,12 @@ class ConversationStore:
 
     def hide_from(self, message_id: int, conversation: str) -> int:
         """Tira da tela e do contexto esta mensagem e as seguintes. Elas continuam no banco."""
+        if self.is_temporary(conversation):
+            messages = self._temporary_messages(conversation)
+            kept = [item for item in messages if item.id < message_id]
+            removed = len(messages) - len(kept)
+            messages[:] = kept
+            return removed
         return self.db.delete(
             "UPDATE messages SET hidden = 1 WHERE conversation = ? AND id >= ? AND hidden = 0",
             (conversation, message_id),
@@ -123,6 +176,8 @@ class ConversationStore:
         return row
 
     def get(self, conversation: str) -> dict[str, Any] | None:
+        if self.is_temporary(conversation):
+            return self._temporary[conversation][0] if conversation in self._temporary else None
         return self.db.query_one("SELECT * FROM conversations WHERE id = ?", (conversation,))
 
     def list(self, workspace: str, limit: int = 200) -> list[dict[str, Any]]:
@@ -136,6 +191,10 @@ class ConversationStore:
 
     def delete(self, conversation: str) -> bool:
         """Apaga a conversa avulsa e tudo dela, inclusive as versões ocultas."""
+        if self.is_temporary(conversation):
+            self._forget_runs("chat = ?", conversation)
+            self.db.delete("DELETE FROM pending_actions WHERE conversation = ?", (conversation,))
+            return self._temporary.pop(conversation, None) is not None
         if not self.db.delete("DELETE FROM conversations WHERE id = ?", (conversation,)):
             return False
         self.db.delete("DELETE FROM messages WHERE conversation = ?", (conversation,))

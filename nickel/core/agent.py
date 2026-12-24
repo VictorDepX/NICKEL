@@ -299,6 +299,7 @@ class Agent:
         self.registry = registry
         self._lock = asyncio.Lock()
         self._stops: dict[str, asyncio.Event] = {}  # run_id → pedido de parar
+        self._chats: dict[str, str | None] = {}  # run_id → conversa avulsa do turno
         self._instructions: tuple[str, list[dict[str, Any]], bool] | None = None  # as do último turno local
         self._keeping: asyncio.Task | None = None
         self._saving = False
@@ -312,10 +313,11 @@ class Agent:
     async def handle(self, turn: Turn) -> AgentReply:
         run_id = current_run_id.get() or new_run_id()
         self._stops[run_id] = asyncio.Event()
+        self._chats[run_id] = turn.chat
         try:
             return await self._queue(turn, run_id)
         finally:
-            del self._stops[run_id]
+            del self._stops[run_id], self._chats[run_id]
             if self._instructions is not None and (self._keeping is None or self._keeping.done()):
                 self._keeping = asyncio.create_task(self._keep_instructions())
 
@@ -339,6 +341,38 @@ class Agent:
         for event in events:
             event.set()
         return bool(events)
+
+    async def close_temporary(self, chat: str) -> None:
+        """Para o que ela estiver fazendo e apaga tudo dela: mensagens, anexos, ações pendentes e auditoria."""
+        for run_id in [run_id for run_id, owner in self._chats.items() if owner == chat]:
+            self.stop(run_id)
+        while chat in self._chats.values():  # o turno parado ainda grava os últimos eventos
+            await asyncio.sleep(0.05)
+        for message in self.services.conversations.recent(1000, chat):
+            for item in message.attachments:
+                if item.get("type") == "image" and item.get("path"):
+                    Path(item["path"]).unlink(missing_ok=True)
+                elif item.get("type") == "file" and self.services.files is not None:
+                    self.services.files.remove(item["id"])
+        self.services.conversations.delete(chat)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], *, channel: str) -> ToolResult:
+        """Executa uma ferramenta pedida de fora (MCP), sem o modelo. Aparece no Monitor como uma execução."""
+        tool = self.registry.get(name)
+        if tool is None or not tool.is_available(self.services):
+            return ToolResult.fail(f"{name} não está disponível agora.")
+        arguments, errors = validate_arguments(tool.parameters, arguments)
+        if errors:
+            return ToolResult.fail("Argumentos inválidos: " + "; ".join(errors))
+        results: list[ToolResult] = []
+
+        async def body(_stats: _TurnStats) -> AgentReply:
+            ctx = self._context(channel, str(arguments.get("content") or ""), workspace=self.services.workspaces.active())
+            results.append(await self._run_tool(name, ctx, arguments))
+            return AgentReply(text=results[0].summary)
+
+        await self._traced(channel, 0, body)
+        return results[0]
 
     async def _unless_stopped(self, work: Awaitable[Any]) -> Any:
         """Espera `work`, ou levanta `_Stopped` se o usuário mandar parar antes."""
@@ -367,11 +401,15 @@ class Agent:
 
     async def confirm(self, action_id: str, channel: str = "ui") -> AgentReply:
         async with self._lock:
-            return await self._traced(channel, 0, lambda stats: self._confirm(action_id, channel))
+            return await self._traced(channel, 0, lambda stats: self._confirm(action_id, channel), self._chat_of(action_id))
 
     async def cancel(self, action_id: str, channel: str = "ui") -> AgentReply:
         async with self._lock:
-            return await self._traced(channel, 0, lambda stats: self._cancel(action_id, channel))
+            return await self._traced(channel, 0, lambda stats: self._cancel(action_id, channel), self._chat_of(action_id))
+
+    def _chat_of(self, action_id: str) -> str | None:
+        pending = self.services.pending.get(action_id)
+        return pending.conversation if pending and pending.conversation != MAIN_CONVERSATION else None
 
     async def _handle(self, turn: Turn, stats: _TurnStats) -> AgentReply:
         route = self._route(turn)
@@ -695,7 +733,8 @@ class Agent:
         settings = self.services.settings
         system = build_system_prompt(channel=turn.channel, timezone=settings.timezone, workspace=workspace)
         user_text = turn.llm_text or turn.text
-        memories = self.services.memory.all()
+        temporary = self.services.conversations.is_temporary(turn.chat)
+        memories = [] if temporary else self.services.memory.all()
         chosen = await self._memories_for(memories, user_text)
         attached = await self._current_files(turn)
         content = f"{now_stamp(settings.timezone)}\n{memory_block(chosen)}"
@@ -887,6 +926,9 @@ class Agent:
                     arguments, errors = validate_arguments(tool.parameters, call.arguments)
                     if errors:
                         result = ToolResult.fail("Argumentos inválidos: " + "; ".join(errors))
+                    elif temporary and tool.name.startswith("memory_"):
+                        # As ferramentas ficam no prompt (mudá-lo custaria reler tudo); a recusa é aqui.
+                        result = ToolResult.fail("Conversa temporária: a memória não é lida nem alterada. Avise o usuário.")
                     elif tool.confirm:
                         summary = tool.confirmation_text(arguments)
                         pending = self.services.pending.create(

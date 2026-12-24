@@ -10,6 +10,7 @@ export const PENDING_KEY = ["pending"] as const;
 export const SYSTEM_MEMORY_KEY = ["system-memory"] as const;
 export const CONVERSATIONS_KEY = ["conversations"] as const;
 export const ROUTINES_KEY = ["routines"] as const;
+export const PROMPTS_KEY = ["prompts"] as const;
 export const CONTEXT_WINDOW = 16384;
 
 export function useReminders() {

@@ -45,6 +45,9 @@ web = [
   "ddgs>=9.0",
   "trafilatura>=2.0",
 ]
+mcp = [
+  "mcp>=2.4,<3",
+]
 music = [
   "shazamio>=0.7",
   "yt-dlp>=2025.1.1",
@@ -62,7 +65,7 @@ dev = [
   "pytest>=8.3",
   "pyflakes>=3.2",
 ]
-all = ["nickel[voice,music,search,files,web]"]
+all = ["nickel[voice,music,search,files,web,mcp]"]
 
 [project.scripts]
 nickel = "nickel.cli:main"

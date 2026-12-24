@@ -302,13 +302,51 @@ export const getMessages = (limit = 120, workspace?: string, conversation?: stri
 
 export const getConversations = (workspace?: string) =>
   request<ConversationRow[]>(`/api/conversations${workspace ? `?workspace=${enc(workspace)}` : ""}`);
-export const createConversation = () => request<ConversationRow>("/api/conversations", "POST");
+export const createConversation = (temporary = false) =>
+  request<ConversationRow>(`/api/conversations${temporary ? "?temporary=true" : ""}`, "POST");
+/** Apaga ao fechar a aba: `keepalive` deixa o pedido terminar depois que a página some. */
+export const discardConversation = (id: string) =>
+  fetch(`/api/conversations/${enc(id)}`, { method: "DELETE", keepalive: true }).catch(() => undefined);
 export const renameConversation = (id: string, title: string) =>
   request<ConversationRow>(`/api/conversations/${enc(id)}`, "PATCH", { title });
 export const deleteConversation = (id: string) => request<{ deleted: boolean }>(`/api/conversations/${enc(id)}`, "DELETE");
 export const searchConversations = (q: string) => request<SearchHit[]>(`/api/conversations/search?q=${enc(q)}`);
 /** Link de download da conversa em Markdown. */
 export const conversationExportUrl = (id: string) => `/api/conversations/${enc(id)}/export.md`;
+
+export interface SavedPrompt {
+  id: number;
+  title: string;
+  text: string;
+}
+export type PromptDraft = Pick<SavedPrompt, "title" | "text">;
+export const getPrompts = () => request<SavedPrompt[]>("/api/prompts");
+export const createPrompt = ({ title, text }: PromptDraft) => request<SavedPrompt>("/api/prompts", "POST", { title, text });
+export const updatePrompt = (id: number, body: PromptDraft) => request<SavedPrompt>(`/api/prompts/${id}`, "PUT", body);
+export const deletePrompt = (id: number) => request<{ deleted: boolean }>(`/api/prompts/${id}`, "DELETE");
+
+export type SettingValue = boolean | number | string;
+export interface SettingItem {
+  name: string;
+  group: string;
+  label: string;
+  help: string;
+  kind: "bool" | "int" | "float" | "choice";
+  low: number;
+  high: number;
+  step: number;
+  unit: string;
+  options: { value: string; label: string }[];
+  /** "model": só na próxima vez que o modelo ligar. */
+  when: "now" | "model";
+  value: SettingValue;
+  /** Valor do `.env`, para o qual "Voltar" retorna. */
+  default: SettingValue;
+  changed: boolean;
+}
+export const getSettings = () => request<{ items: SettingItem[] }>("/api/settings");
+export const changeSettings = (changes: Record<string, SettingValue | null>) =>
+  request<{ items: SettingItem[] }>("/api/settings", "PATCH", changes);
 
 export const getRoutines = () => request<Routine[]>("/api/routines");
 export const createRoutine = (body: RoutineDraft) => request<Routine>("/api/routines", "POST", body);

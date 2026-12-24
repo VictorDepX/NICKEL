@@ -25,6 +25,8 @@ vi.mock("@/lib/api", async () => {
     getMessages: vi.fn(),
     getConversations: vi.fn(),
     createConversation: vi.fn(),
+    discardConversation: vi.fn(),
+    getPrompts: vi.fn(),
     stopChat: vi.fn(),
     getWorkspaces: vi.fn(),
     getPending: vi.fn(),
@@ -68,6 +70,8 @@ beforeEach(() => {
   vi.mocked(api.getState).mockResolvedValue(withVoice());
   vi.mocked(api.getMessages).mockResolvedValue([]);
   vi.mocked(api.getConversations).mockResolvedValue([]);
+  vi.mocked(api.getPrompts).mockResolvedValue([]);
+  vi.mocked(api.discardConversation).mockReset();
   vi.mocked(api.sendChat).mockReset();
   vi.mocked(api.getWorkspaces).mockResolvedValue({
     active: "geral",
@@ -498,4 +502,58 @@ test("depois de refazer uma resposta recém-recebida, a antiga não volta", asyn
   await screen.findByRole("button", { name: "Repetir" });
   expect(screen.queryByText("resposta velha")).toBeNull();
   expect(screen.getAllByText("oi")).toHaveLength(1);
+});
+
+const PROMPTS = [
+  { id: 1, title: "Revisar texto", text: "Revise: [texto]" },
+  { id: 2, title: "Resumo", text: "Resuma em três linhas" },
+];
+const box = () => screen.getByLabelText("Mensagem para o NICKEL") as HTMLTextAreaElement;
+
+test("/ abre os prompts salvos, filtra sem acento e Enter põe o texto no campo sem enviar", async () => {
+  vi.mocked(api.getPrompts).mockResolvedValue(PROMPTS);
+  renderWithProviders(<Conversa />, "/conversa");
+  await screen.findByText(/Geral/);
+  fireEvent.change(box(), { target: { value: "/" } });
+  expect(await screen.findAllByRole("option")).toHaveLength(2);
+  fireEvent.keyDown(box(), { key: "ArrowDown" });
+  expect(screen.getByRole("option", { name: /Resumo/ })).toHaveAttribute("aria-selected", "true");
+  fireEvent.change(box(), { target: { value: "/REVIS" } });
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  fireEvent.keyDown(box(), { key: "Enter" });
+  expect(box()).toHaveValue("Revise: [texto]");
+  await waitFor(() => expect(box().value.slice(box().selectionStart, box().selectionEnd)).toBe("[texto]"));
+  expect(api.sendChat).not.toHaveBeenCalled();
+});
+
+test("comando de área passa na frente do prompt, e Esc fecha o menu", async () => {
+  vi.mocked(api.getPrompts).mockResolvedValue([{ id: 3, title: "Geral da semana", text: "x" }]);
+  renderWithProviders(<Conversa />, "/conversa");
+  await screen.findByText(/Geral/);
+  fireEvent.change(box(), { target: { value: "/ger" } });
+  expect(await screen.findByRole("option")).toBeInTheDocument();
+  fireEvent.keyDown(box(), { key: "Escape" });
+  expect(screen.queryByRole("option")).toBeNull();
+  fireEvent.change(box(), { target: { value: "/geral" } });
+  expect(screen.queryByRole("option")).toBeNull();
+});
+
+test("conversa temporária: é criada como temporária e apagada ao sair", async () => {
+  vi.mocked(api.createConversation).mockResolvedValue({ id: "t-1", workspace: "geral", title: "", created_at: "", updated_at: "" } as api.ConversationRow);
+  const { unmount } = renderWithProviders(
+    <Routes>
+      <Route path="/conversa/:chat" element={<Conversa />} />
+    </Routes>,
+    "/conversa/nova",
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Conversa temporária" }));
+  expect(screen.getByText(/Sair desta tela apaga a conversa/)).toBeInTheDocument();
+  await waitFor(() => expect(api.getPreferences).toHaveBeenCalled());
+  typeAndSend("só aqui");
+  await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith(true));
+  await waitFor(() => expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ conversation: "t-1", text: "só aqui" }), expect.anything()));
+  expect(screen.getByText(/Sair desta tela apaga a conversa/)).toBeInTheDocument();
+  expect(api.discardConversation).not.toHaveBeenCalled();
+  unmount();
+  await waitFor(() => expect(api.discardConversation).toHaveBeenCalledWith("t-1"));
 });

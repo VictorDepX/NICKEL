@@ -359,6 +359,31 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """Sem opções, é o processo que o Claude abre: nada pode ir para o stdout além do protocolo."""
+    from nickel import mcp_server
+
+    if not (args.instalar or args.remover):
+        mcp_server.run()
+        return 0
+    settings = load_settings()
+    paths = mcp_server.desktop_configs()
+    if not paths:
+        print("Não achei o app do Claude neste computador.")
+        return 1
+    for path in paths:
+        try:
+            changed = mcp_server.register(path, f"http://127.0.0.1:{settings.port}", remove=args.remover)
+        except (OSError, ValueError) as exc:
+            print(f"Não mexi em {path}: {exc}")
+            return 1
+        print(f"{'Atualizado' if changed else 'Já estava certo'}: {path}")
+    if args.instalar:
+        print("Feche e abra o app do Claude. Com o NICKEL aberto, ele passa a ver lembretes, notas e memória.")
+        print("O que o Claude ler vai para os servidores da Anthropic, como qualquer mensagem da conversa.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="nickel", description="Assistente pessoal local.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -389,6 +414,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("chat", help="Conversa por texto no terminal").set_defaults(func=cmd_chat)
     sub.add_parser("keys", help="Gera OAUTH_TOKEN_KEY e BRIDGE_TOKEN").set_defaults(func=cmd_keys)
     sub.add_parser("doctor", help="Verifica dependências e configuração").set_defaults(func=cmd_doctor)
+    mcp = sub.add_parser("mcp", help="Servidor MCP: lembretes, notas e memória para o Claude")
+    mcp.add_argument("--instalar", action="store_true", help="Registra o NICKEL no app do Claude deste computador")
+    mcp.add_argument("--remover", action="store_true", help="Tira o registro")
+    mcp.set_defaults(func=cmd_mcp)
     audit = sub.add_parser("audit", help="Documentação e relatórios de auditoria")
     audit.set_defaults(func=cmd_audit)
     audit_sub = audit.add_subparsers(dest="audit_command", required=True)

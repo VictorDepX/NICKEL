@@ -9,6 +9,9 @@ export const MESSAGES_KEY = ["messages"] as const;
 export const NEW_CHAT = "nova";
 export const chatPath = (id: string | null) => (id ? `/conversa/${id}` : "/conversa");
 
+/** Conversas temporárias vivem só na memória do NICKEL; o id diz qual é. */
+export const isTemporary = (id: string | null) => Boolean(id?.startsWith("t-"));
+
 export interface Draft {
   text: string;
   images: DraftImage[];

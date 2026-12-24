@@ -775,6 +775,7 @@ export const PromptInputTextarea = ({
   onChange,
   className,
   placeholder = "Escreva para o NICKEL…",
+  onKeyDown,
   ...props
 }: PromptInputTextareaProps) => {
   const controller = useOptionalPromptInputController();
@@ -782,6 +783,8 @@ export const PromptInputTextarea = ({
   const [isComposing, setIsComposing] = useState(false);
 
   const handleKeyDown: KeyboardEventHandler<HTMLTextAreaElement> = (e) => {
+    onKeyDown?.(e); // quem usa o campo pode ficar com a tecla (menu de prompts)
+    if (e.defaultPrevented) return;
     if (e.key === "Enter") {
       if (isComposing || e.nativeEvent.isComposing) {
         return;
