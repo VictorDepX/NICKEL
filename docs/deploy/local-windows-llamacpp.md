@@ -135,6 +135,8 @@ O modelo de busca (~130 MB em disco) usa ~600 MB de RAM enquanto indexa e sai da
 ## Problemas comuns
 
 - **`nickel doctor` mostra "llama-server ainda carregando":** o modelo leva de dezenas de segundos a alguns minutos para carregar na primeira vez.
+- **O modelo não liga (Windows).** Veja `data\logs\llama.log`. Para testar à mão: `.\scripts\windows\start-llama.ps1 -Port 8081`.
+- **O atalho de voz não responde.** Outro programa pode estar usando a combinação: troque `VOICE_HOTKEY` e rode `nickel down` e `nickel up`.
 - **Respostas sem ferramentas:** confirme `--jinja` nos argumentos impressos pelo `start-llama.ps1`.
 - **Timeout:** aumente `LLM_TIMEOUT_SECONDS`; com `think: true` a geração cresce em milhares de tokens.
 - **Workspace não aparece:** o arquivo precisa terminar em `.md`, não começar com `_` e não se chamar `README.md`.
