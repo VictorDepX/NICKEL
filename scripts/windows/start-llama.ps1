@@ -38,6 +38,7 @@ param(
     [string]$SlotDir = "",  # pasta das instruções já lidas (o NICKEL a informa)
     [int]$ImageTokens = 280,
     [switch]$Check,   # só confere se o executável e os arquivos do modelo existem
+    [string]$Template = (Join-Path $PSScriptRoot "gemma4.jinja"),  # modelo de conversa do Gemma 4, com uma correção (veja o guia)
     [switch]$KvQuant,
     [switch]$Mmap,
     [switch]$NoMmap  # obsoleto: sem mmap já é o padrão
@@ -86,6 +87,7 @@ $serverArgs = @(
     "--flash-attn", "on",
     "--jinja"                 # necessário para chamada de ferramentas (tool calling)
 )
+if ($Template -and (Test-Path $Template) -and (Split-Path $Model -Leaf) -match "gemma-4") { $serverArgs += @("--chat-template-file", $Template) }
 function Add-IfSupported([string]$Flag, $Value) {
     if ($help -match [regex]::Escape($Flag)) { $script:serverArgs += @($Flag, $Value) }
     else { Write-Warning "$Flag não existe nesta build do llama.cpp; seguindo sem ela (get-llama.ps1 atualiza)." }

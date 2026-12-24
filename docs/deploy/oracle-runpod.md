@@ -119,7 +119,7 @@ ssh -L 8000:127.0.0.1:8000 -L 8384:127.0.0.1:8384 ubuntu@IP_DA_VM
 
 1. No Windows, instale o Syncthing (instalador oficial) e abra a interface dele (`http://127.0.0.1:8384` no Windows).
 2. Troque os *Device IDs* entre o Windows e a VM: *Actions → Show ID* num lado, *Add Remote Device* no outro.
-3. No Windows, compartilhe a pasta `C:\Users\Pichau\Documents\Editora` com a VM. Na VM, aceite com o caminho `/home/ubuntu/Editora`.
+3. No Windows, compartilhe a pasta `C:\Users\voce\Documents\MeuVault` com a VM. Na VM, aceite com o caminho `/home/ubuntu/Editora`.
 4. Opcional: crie `.stignore` na raiz do vault com a linha `.obsidian/workspace*.json`, para não sincronizar o layout das janelas.
 
 O NICKEL só cria notas novas em `06 Pensamentos`, nunca edita as existentes. Isso evita conflitos de sincronização.

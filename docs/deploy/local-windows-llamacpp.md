@@ -34,7 +34,7 @@ O NICKEL faz isto sozinho no primeiro pedido (`LLAMA_AUTOSTART=true`). À mão, 
 .\scripts\windows\start-llama.ps1 -Port 8081 -Vision    # com fotos
 ```
 
-Padrão medido numa RX 6600 8 GB com 20 GB de RAM: `--n-cpu-moe 30` e `--load-mode none` (experts das 30 primeiras camadas residentes na RAM, o resto na GPU; ~21 tok/s de geração, ~190 tok/s de prefill, VRAM ~7,3 GB), contexto de 16k, um slot (`-np 1`) e `--jinja` (necessário para chamada de ferramentas). Espere a mensagem de que o servidor está escutando.
+Padrão medido numa RX 6600 8 GB com 20 GB de RAM: `--n-cpu-moe 20` e `--load-mode none` (experts das 20 primeiras camadas residentes na RAM, o resto na GPU; velocidades na tabela do MTP, abaixo), contexto de 16k, um slot (`-np 1`) e `--jinja` (necessário para chamada de ferramentas). Espere a mensagem de que o servidor está escutando.
 
 O script também limita a memória, porque os padrões do llama-server são altos para este PC:
 
@@ -55,6 +55,7 @@ O script também limita a memória, porque os padrões do llama-server são alto
   A folga é pequena dos dois lados: a VRAM fica em ~7,8 GB, e o Windows só deixa a GPU usar metade da RAM (as camadas na RAM ocupam ~8,9 GB dessa cota). Por isso `-NCpuMoe` maior piora: com 21, a leitura caiu para 12 tok/s. Se faltar memória, o NICKEL religa o modelo com `-NoMtp`; `LLAMA_MTP=false` desliga de vez.
 - **Instruções em disco** (`-SlotDir`, que o NICKEL preenche com `data/prompt-cache`): depois do primeiro turno, o começo fixo do prompt (instruções e ferramentas, sem nenhuma mensagem sua) fica salvo num arquivo de ~0,9 GB. Na próxima vez que o modelo liga, ele volta em 0,7 s em vez de ser relido. Medido em 23/12/2026: a primeira palavra, contada depois de ligar, foi de 19,1 para 6,7 s. São no máximo 4 arquivos (um por workspace, canal e modo Pensar); `LLAMA_PROMPT_CACHE=false` desliga.
 - **O disco manda no tempo de ligar.** São 13 GB lidos a cada partida. Num ADATA LEGEND 710 com 90% ocupado, o arquivo saía a ~275 MB/s e ligar levava de 66 a 83 s. Liberar 53 GB, sozinho, não mudou isso; regravar o arquivo depois de liberar, sim: ~915 MB/s, estáveis por 28 min, e 27 s para ligar. Com o disco cheio, a regravação só durou 5 minutos. Se a partida voltar a passar de um minuto, deixe ~20% do SSD livre e, com o modelo desligado, regrave: `robocopy D:\models D:\models\novo *.gguf /J`, confira os arquivos (`Get-FileHash`) e troque os antigos pelos novos.
+- **Modelo de conversa corrigido** (`scripts/windows/gemma4.jinja`, passado por `--chat-template-file`): é o do próprio Gemma 4, com um ramo a mais. O original fecha o bloco de raciocínio vazio no primeiro turno, mas não depois de uma ferramenta. O modelo então o abria sozinho, e às vezes o llama.cpp (build b12532) cortava a resposta transmitida em `thought`. Em 23/12/2026 isso aconteceu em 4 de 9 pesquisas de um teste. Se ainda acontecer, o NICKEL refaz o pedido sem transmissão.
 - `-ub 2048` (sem MTP): não economiza memória, mas lê o prompt mais rápido (221 tok/s, contra 141 com o padrão de 512), e a escrita cai 3%. Reduza com `-UBatch` se faltar VRAM.
 - `--sleep-idle-seconds`: ocioso, o servidor descarrega o modelo e o recarrega no pedido seguinte.
 - `LLAMA_MIN_FREE_GB=12` no `.env`: com menos RAM livre, o NICKEL não liga o modelo. Em 23/12, com 10,9 GB livres e um vídeo renderizando, a memória virtual acabou e o PC travou por ~25 min.
@@ -74,8 +75,8 @@ Mostra tokens/s de prefill e de geração (prompt curto e longo) e a RAM livre a
 |---|---|
 | Geração abaixo de ~5 tokens/s | Confira se a GPU é usada (log do servidor deve citar Vulkan e a RX 6600); não use `-Mmap` (com mmap o Windows pagina os experts do disco e o prefill cai para ~4 tok/s); reduza `-Ctx` |
 | RAM livre abaixo de ~2 GB | Feche o navegador, use `-Quant IQ3_M` ou `-Ctx 8192` |
-| VRAM sobrando | Reduza `-NCpuMoe` (ex.: `-NCpuMoe 30`) para trazer camadas de experts para a GPU e acelerar; repita o benchmark |
-| Falha de memória na GPU | Aumente `-NCpuMoe` (ex.: 32) ou use `-NCpuMoe -1` (`--cpu-moe`) |
+| VRAM sobrando | Reduza `-NCpuMoe` (ex.: `-NCpuMoe 18`) para trazer camadas de experts para a GPU e acelerar; repita o benchmark |
+| Falha de memória na GPU | Sem MTP, aumente `-NCpuMoe` (ex.: 22) ou use `-NCpuMoe -1` (`--cpu-moe`) |
 
 ## 5. Configurar o NICKEL
 
@@ -92,14 +93,14 @@ LLM_VISION=true
 STT_MODEL=small
 STT_DEVICE=cpu
 STT_COMPUTE_TYPE=int8
-OBSIDIAN_VAULT_PATH=C:\Users\Pichau\Documents\Archive
+OBSIDIAN_VAULT_PATH=C:\Users\voce\Documents\MeuVault
 ```
 
 Troque o corpo dos arquivos de `workspaces\` pelas instruções reais dos seus Projetos (ou aponte `WORKSPACES_DIR` para uma pasta do vault). Depois:
 
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -e ".[voice,search,files,web,music]"
+pip install -e ".[all]"
 nickel doctor
 nickel up
 ```

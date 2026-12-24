@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -27,6 +28,8 @@ from typing import Any, Callable, Protocol
 import httpx
 
 from nickel.config import Settings
+
+log = logging.getLogger(__name__)
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _RUNPOD_RE = re.compile(r"^https://api\.runpod\.ai/v2/([^/]+)/openai/v1/?$")
@@ -622,6 +625,23 @@ class OpenAICompatClient:
         )
         reply.reasoning = reasoning
         reply.usage = _openai_usage(usage, timings)
+        if not reply.tool_calls and reply.content.lower() == "thought":
+            return await self._recover(payload) or reply
+        return reply
+
+    async def _recover(self, payload: dict[str, Any]) -> LLMReply | None:
+        """O llama.cpp às vezes corta o streaming do Gemma 4 no marcador `thought`. Sem streaming, a resposta vem inteira."""
+        log.warning("resposta cortada em 'thought'; refazendo sem streaming")
+        body = {key: value for key, value in payload.items() if key != "stream_options"} | {"stream": False}
+        try:
+            response = await self._client.post(f"{self.base_url}/chat/completions", json=body)
+            response.raise_for_status()
+            data = response.json()
+            reply = parse_openai_reply(data)
+        except (httpx.HTTPError, ValueError, LLMError):
+            return None
+        reply.reasoning = ((data["choices"][0].get("message") or {}).get("reasoning_content") or "").strip()
+        reply.usage = _openai_usage(data.get("usage") or {}, data.get("timings") or {})
         return reply
 
     async def health(self) -> dict[str, Any]:

@@ -36,7 +36,7 @@ Todos os campos do frontmatter são opcionais. Edições nos arquivos valem na m
 
 ## Dica: editar pelo Obsidian
 
-Aponte `WORKSPACES_DIR` para uma pasta dentro do vault (por exemplo `WORKSPACES_DIR=C:\Users\Pichau\Documents\Editora\NICKEL\Workspaces`). Assim você edita as instruções no Obsidian, e o Syncthing leva as mudanças para onde o NICKEL rodar.
+Aponte `WORKSPACES_DIR` para uma pasta dentro do vault (por exemplo `WORKSPACES_DIR=C:\Users\voce\Documents\MeuVault\NICKEL\Workspaces`). Assim você edita as instruções no Obsidian, e o Syncthing leva as mudanças para onde o NICKEL rodar.
 
 ## Os arquivos deste diretório são modelos
 

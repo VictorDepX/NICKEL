@@ -309,3 +309,41 @@ def test_ollama_thinking_tags_are_stripped(settings):
     reply = run(client.chat(MSGS, on_delta=on_delta))
     assert "<think>" not in reply.reasoning
     assert all("<think>" not in t for _, t in got)
+
+
+def test_answer_cut_at_the_thought_marker_is_asked_again_without_streaming(settings):
+    asked = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        asked.append(body["stream"])
+        if body["stream"]:
+            return httpx.Response(200, content=sse(delta(content="thought"), delta(content="\n"), "[DONE]"))
+        assert "stream_options" not in body
+        return httpx.Response(200, json={"choices": [{"message": {"content": "É a 3.15."}}], "usage": {"completion_tokens": 9}})
+
+    _, on_delta = collect()
+    reply = run(oai(settings, handler).chat(MSGS, on_delta=on_delta))
+    assert (reply.content, reply.usage["completion_tokens"], asked) == ("É a 3.15.", 9, [True, False])
+
+
+def test_failed_recovery_keeps_the_original_reply(settings):
+    def handler(request):
+        if json.loads(request.content)["stream"]:
+            return httpx.Response(200, content=sse(delta(content="thought"), "[DONE]"))
+        return httpx.Response(500)
+
+    _, on_delta = collect()
+    assert run(oai(settings, handler).chat(MSGS, on_delta=on_delta)).content == "thought"
+
+
+def test_gemma_template_closes_the_thinking_block_after_a_tool():
+    jinja2 = pytest.importorskip("jinja2")
+    path = Path(__file__).parents[1] / "scripts" / "windows" / "gemma4.jinja"
+    template = jinja2.Environment(extensions=["jinja2.ext.loopcontrols"]).from_string(path.read_text(encoding="utf-8"))
+    call = {"id": "1", "type": "function", "function": {"name": "web_search", "arguments": {"query": "x"}}}
+    after_tool = [*MSGS, {"role": "assistant", "content": "", "tool_calls": [call]}, {"role": "tool", "tool_call_id": "1", "name": "web_search", "content": "ok"}]
+    render = lambda messages, think: template.render(messages=messages, enable_thinking=think, add_generation_prompt=True, bos_token="")  # noqa: E731
+    closed = "<|channel>thought\n<channel|>"
+    assert render(MSGS, False).endswith(closed) and render(after_tool, False).endswith(closed)
+    assert render(after_tool, True).endswith("<|channel>thought\n")
