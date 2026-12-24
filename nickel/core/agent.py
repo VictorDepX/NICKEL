@@ -928,7 +928,7 @@ class Agent:
                         result = ToolResult.fail("Argumentos inválidos: " + "; ".join(errors))
                     elif temporary and tool.name.startswith("memory_"):
                         # As ferramentas ficam no prompt (mudá-lo custaria reler tudo); a recusa é aqui.
-                        result = ToolResult.fail("Conversa temporária: a memória não é lida nem alterada. Avise o usuário.")
+                        result = ToolResult.fail("Não é uma falha: esta é uma conversa temporária, e nela a memória fica desligada. Diga isso ao usuário e que, para guardar, ele deve pedir em outra conversa.")
                     elif tool.confirm:
                         summary = tool.confirmation_text(arguments)
                         pending = self.services.pending.create(
