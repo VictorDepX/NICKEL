@@ -13,12 +13,15 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from nickel.config import Settings
-from nickel.core.agent import Agent, Turn
+from nickel.core.agent import Agent, AgentReply, Turn
+from nickel.core.trace import current_run_id, new_run_id, run_scope
 
 if TYPE_CHECKING:  # pragma: no cover
     from nickel.services import Services
 
 log = logging.getLogger(__name__)
+
+SLOW_NOTICE = "Um momento. O modelo pode estar iniciando."
 
 AUDIO_TYPES = {"ptt", "audio"}
 IMAGE_TYPES = {"image"}
@@ -89,6 +92,8 @@ class WhatsAppChannel:
     def __init__(self, services: "Services", agent: Agent) -> None:
         self.services = services
         self.agent = agent
+        # Notas de voz em segundo plano; o conjunto guarda a referência (sem ele, o GC pode coletá-las).
+        self.voice_tasks: set[asyncio.Task] = set()
 
     def _save_media(self, message_id: str, media_b64: str, mime: str | None, fallback_ext: str) -> Path:
         media_dir = self.services.settings.media_dir
@@ -159,37 +164,64 @@ class WhatsAppChannel:
         message_id = str(payload.get("id") or "")
         if message_id and self.services.dedup.seen(message_id):
             return None
-        self.services.audit.record("whatsapp", "inbound", "received", {"type": payload.get("type"), "id": message_id})
+        with run_scope(current_run_id.get() or new_run_id()):
+            return await self._process_inbound(payload, message_id)
+
+    async def _process_inbound(self, payload: dict[str, Any], message_id: str) -> str:
+        audit = self.services.audit
+        audit.record("whatsapp", "inbound", "received", {"type": payload.get("type"), "id": message_id})
         client = self.services.whatsapp
+        voice_text: str | None = None
         try:
             turn = await self.build_turn(payload)
             if isinstance(turn, str):
                 reply_text = turn
             else:
-                reply = await self.agent.handle(turn)
+                reply = await self._run_agent(turn)
                 reply_text = reply.text
                 if (
                     self.services.settings.wa_voice_replies
                     and turn.last_audio_path is not None
                     and self.services.tts is not None
+                    and reply_text.strip()
                 ):
-                    await self._send_voice(reply_text)
+                    voice_text = reply_text
         except Exception as exc:
             log.exception("Falha ao processar mensagem do WhatsApp")
+            audit.record("whatsapp", "inbound", "error", {"detail": str(exc)})
             reply_text = f"Erro interno ao processar a mensagem: {exc}"
+        # O texto nunca espera a voz: sai primeiro, e a nota de voz vem depois, em segundo plano.
         if client is not None:
             await client.send_text(reply_text)
+        voice_reply = voice_text is not None and client is not None
+        if voice_reply:
+            task = asyncio.create_task(self._send_voice(voice_text))
+            self.voice_tasks.add(task)
+            task.add_done_callback(self.voice_tasks.discard)
+        audit.record("whatsapp", "inbound", "replied", {"chars": len(reply_text), "voice": voice_reply})
         return reply_text
 
+    async def _run_agent(self, turn: Turn) -> AgentReply:
+        """Roda o agente; se demorar (partida a frio no RunPod), avisa uma vez no WhatsApp."""
+        task = asyncio.create_task(self.agent.handle(turn))
+        wait = self.services.settings.wa_slow_notice_seconds
+        client = self.services.whatsapp
+        if wait > 0 and client is not None:
+            done, _pending = await asyncio.wait({task}, timeout=wait)
+            if not done:
+                await client.send_text(SLOW_NOTICE)
+        return await task
+
     async def _send_voice(self, text: str) -> None:
-        from nickel.speech.tts import wav_to_ogg_opus
+        """Sintetiza e envia a nota de voz; a auditoria (`tts/*`, source "whatsapp") fica em `voice_note`."""
+        from nickel.speech import tts
+
+        async def deliver(wav: Path) -> None:
+            ogg = await tts.wav_to_ogg_opus(wav)
+            if not await self.services.whatsapp.send_voice(ogg):
+                raise RuntimeError("a bridge do WhatsApp não entregou a nota de voz")
 
         try:
-            wav = await self.services.tts.synthesize(text)
-            try:
-                ogg = await wav_to_ogg_opus(wav)
-            finally:
-                wav.unlink(missing_ok=True)
-            await self.services.whatsapp.send_voice(ogg)
-        except Exception:
-            log.exception("Resposta em áudio falhou; segue só o texto")
+            await self.services.voice_note(text, source="whatsapp", deliver=deliver)
+        except Exception:  # voice_note não levanta; isto é só uma rede de segurança
+            log.exception("Resposta em áudio falhou; o texto já foi enviado")

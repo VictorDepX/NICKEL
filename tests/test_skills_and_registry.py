@@ -76,4 +76,4 @@ def test_tools_hidden_when_integration_not_configured(services, settings):
 def test_confirmation_flags():
     registry = build_registry()
     confirm = {name for name in registry.names() if registry.get(name).confirm}
-    assert confirm == {"email_send", "calendar_create", "calendar_update", "memory_save"}
+    assert confirm == {"email_send", "calendar_create", "calendar_update", "memory_save", "routine_create"}

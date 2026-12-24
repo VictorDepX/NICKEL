@@ -9,6 +9,8 @@ from cryptography.fernet import Fernet
 
 from nickel.config import Settings
 from nickel.core.db import Database
+from nickel.core.files import FileStore
+from nickel.core.library import Library
 from nickel.core.llm import LLMReply, ToolCall
 from nickel.core.outbound import Outbound
 from nickel.integrations.obsidian import ObsidianVault
@@ -30,14 +32,33 @@ class FakeLLM:
     def queue(self, *replies: LLMReply) -> None:
         self.replies.extend(replies)
 
-    async def chat(self, messages, tools=None) -> LLMReply:
-        self.calls.append({"messages": [dict(m) for m in messages], "tools": tools})
+    async def chat(self, messages, tools=None, options=None, on_delta=None) -> LLMReply:
+        self.calls.append(
+            {"messages": [dict(m) for m in messages], "tools": tools, "options": options, "on_delta": on_delta}
+        )
         if not self.replies:
             return LLMReply(content="(sem roteiro)")
         return self.replies.pop(0)
 
     async def health(self) -> dict[str, Any]:
         return {"ok": True, "model": "fake", "model_present": True}
+
+
+class StreamingFakeLLM(FakeLLM):
+    """Como o FakeLLM, mas anuncia streaming e chama `on_delta` com os deltas roteirizados."""
+
+    supports_stream = True
+
+    def __init__(self, replies: list[LLMReply] | None = None, deltas: list[tuple[str, str]] | None = None) -> None:
+        super().__init__(replies)
+        self.deltas = list(deltas or [])
+
+    async def chat(self, messages, tools=None, options=None, on_delta=None) -> LLMReply:
+        reply = await super().chat(messages, tools, options, on_delta)
+        if on_delta is not None:
+            for channel, text in self.deltas:
+                on_delta(channel, text)
+        return reply
 
 
 def say(text: str) -> LLMReply:
@@ -80,6 +101,7 @@ def vault(tmp_path: Path) -> Path:
 def settings(tmp_path: Path, vault: Path) -> Settings:
     return Settings(
         data_dir=tmp_path / "data",
+        workspaces_dir=tmp_path / "workspaces",
         timezone="America/Sao_Paulo",
         oauth_token_key=Fernet.generate_key().decode(),
         bridge_token="segredo",
@@ -98,6 +120,8 @@ def llm() -> FakeLLM:
 def services(settings: Settings, llm: FakeLLM) -> Services:
     services = Services.core(settings, llm, Database(":memory:"))
     services.obsidian = ObsidianVault(settings.obsidian_vault_path, settings.obsidian_notes_dir)
+    services.library = Library(settings, services.obsidian, services.audit)  # sem modelo: só palavras
+    services.files = FileStore(settings, services.db, services.library)
     services.whatsapp = FakeWhatsApp()
     services.outbound = Outbound(services)
     services.reminders = ReminderService(services)

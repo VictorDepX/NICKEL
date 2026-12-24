@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nickel"
 version = "2.0.0"
-description = "Assistente pessoal local: Qwen via Ollama, voz, WhatsApp e skills."
+description = "Assistente pessoal de IA que roda no seu PC: Gemma 4 26B em 8 GB de VRAM, com notas, lembretes, voz, rotinas e MCP."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -18,24 +18,54 @@ dependencies = [
   "google-auth>=2.35",
   "google-auth-oauthlib>=1.2",
   "google-api-python-client>=2.147",
+  "tzdata>=2024.1; sys_platform == 'win32'",
+  "psutil>=5.9",
 ]
 
 [project.optional-dependencies]
 voice = [
+  "edge-tts>=7.0",
   "faster-whisper>=1.1",
+  "av<19",  # o PyAV 19 tirou um argumento que o faster-whisper 1.2.1 usa: a transcrição quebra
   "piper-tts>=1.3",
   "sounddevice>=0.5",
   "numpy>=1.26",
+]
+search = [
+  "onnxruntime>=1.20",
+  "tokenizers>=0.20",
+  "huggingface-hub>=0.26",
+  "numpy>=1.26",
+]
+files = [
+  "markitdown[docx,xlsx,pptx]>=0.1.3",
+  "pypdfium2>=4.30",
+]
+web = [
+  "ddgs>=9.0",
+  "trafilatura>=2.0",
+]
+mcp = [
+  "mcp>=2.4,<3",
 ]
 music = [
   "shazamio>=0.7",
   "yt-dlp>=2025.1.1",
 ]
+server = [
+  "edge-tts>=7.0",
+  "faster-whisper>=1.1",
+  "av<19",  # o PyAV 19 tirou um argumento que o faster-whisper 1.2.1 usa: a transcrição quebra
+  "piper-tts>=1.3",
+  "shazamio>=0.7",
+  "yt-dlp>=2025.1.1",
+  "nickel[search,files,web]",
+]
 dev = [
   "pytest>=8.3",
   "pyflakes>=3.2",
 ]
-all = ["nickel[voice,music]"]
+all = ["nickel[voice,music,search,files,web,mcp]"]
 
 [project.scripts]
 nickel = "nickel.cli:main"
@@ -44,7 +74,7 @@ nickel = "nickel.cli:main"
 include = ["nickel*"]
 
 [tool.setuptools.package-data]
-"nickel.ui" = ["static/*"]
+"nickel.ui" = ["static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

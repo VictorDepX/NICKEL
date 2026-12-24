@@ -54,15 +54,6 @@ def test_collision_never_overwrites(vault):
     assert "Original" not in first.read_text(encoding="utf-8")
 
 
-def test_search(vault):
-    obsidian = ObsidianVault(vault, "06 Pensamentos")
-    obsidian.create_note(title="Treino", content="ideia de planilha de cargas", kind="ideia", tags=[], links=[],
-                         source="voz", original="", now=NOW)
-    assert obsidian.search("planilha")[0]["title"] == "Treino"
-    assert obsidian.search("Fluxo") == []
-    assert obsidian.search("Fluxo", whole_vault=True)[0]["title"] == "Fluxo de criação"
-
-
 def test_capture_tool_end_to_end(services, llm, vault):
     llm.queue(
         call("notes_capture", title="Ideia de conto", content="Um inquilino que só existe à noite.",
@@ -72,7 +63,13 @@ def test_capture_tool_end_to_end(services, llm, vault):
     reply = run(Agent(services, build_registry()).handle(
         Turn(channel="voice", text="anota aí um inquilino que só existe de noite")))
     assert reply.text == "Anotado."
-    note = vault / "06 Pensamentos" / "Ideia de conto.md"
+    note = vault / "Pessoal" / "Pensamentos" / "Ideia de conto.md"
     text = note.read_text(encoding="utf-8")
     assert "fonte: voz" in text
     assert "> anota aí um inquilino que só existe de noite" in text
+
+
+def test_titles_are_scanned_even_right_after_boot(vault, monkeypatch):
+    """time.monotonic() pode valer poucos segundos logo após o boot; o cache não pode tratar isso como 'recente'."""
+    monkeypatch.setattr("nickel.integrations.obsidian.time.monotonic", lambda: 5.0)
+    assert "Fluxo de criação" in ObsidianVault(vault, "06 Pensamentos").existing_titles()
