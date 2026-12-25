@@ -56,14 +56,15 @@ Também toca Spotify, identifica músicas, envia e-mail, cria eventos na agenda 
 
 ## Em números
 
-Medido em 23/12/2026 num PC com RX 6600 (8 GB), 20 GB de RAM e SSD NVMe:
+Medido em dezembro de 2026 num PC com RX 6600 (8 GB), 20 GB de RAM e SSD NVMe:
 
 | Medida | Resultado |
 |---|---|
-| Escrita | 16 a 28 tokens por segundo, conforme o texto |
+| Escrita | 17 a 20 tokens por segundo |
+| Leitura do pedido | ~190 tokens por segundo |
 | Ligar o modelo | ~27 s |
 | Primeira palavra depois de ligar | 6,7 s |
-| RAM livre com o modelo em uso | 2,7 a 3,8 GB |
+| RAM livre com o modelo em uso | ~5 GB, com ~14 GB livres antes |
 | `nickel eval` | 98% a 100% em 22 cenários |
 
 O modelo só ocupa memória quando é usado: liga no primeiro pedido, sai depois de 20 minutos parado e cede a vez quando um vídeo começa a renderizar. As medições e o que foi preciso para chegar nelas estão no [guia do Windows](docs/deploy/local-windows-llamacpp.md).
@@ -81,7 +82,6 @@ pip install -e ".[all]"
 
 .\scripts\windows\get-llama.ps1                # llama.cpp
 .\scripts\windows\get-model.ps1 -WithVision    # Gemma 4 em D:\models (~14 GB)
-.\scripts\windows\get-model.ps1 -OnlyMtp       # acelera a escrita (~460 MB)
 copy .env.example .env                          # ajuste conforme o guia
 
 nickel doctor                                   # mostra o que falta
@@ -126,7 +126,7 @@ flowchart LR
 
 Cada pedido passa pelo agente, que monta o contexto, chama o modelo e executa as ferramentas que ele pedir. E-mail, eventos da agenda, rotinas e memória esperam a sua confirmação. Tudo vira evento na auditoria, que alimenta o Monitor ao vivo.
 
-- **Um modelo grande numa placa pequena.** O Gemma 4 26B é um MoE: parte das camadas fica na RAM e o resto na placa. Um modelo auxiliar (MTP) rascunha as próximas palavras e deixou a escrita 40% mais rápida na avaliação.
+- **Um modelo grande numa placa pequena.** O Gemma 4 26B é um MoE: parte das camadas fica na RAM e o resto na placa. Se a placa cair no meio de uma resposta, o NICKEL religa o modelo e refaz o pedido.
 - **Áreas de trabalho.** Perfis em Markdown com instruções, ferramentas e pasta de notas próprias, sobre o mesmo modelo. Veja [`workspaces/`](workspaces/README.md).
 - **Decisões registradas.** Cada escolha de arquitetura tem um [ADR](docs/adr) com as alternativas descartadas.
 
@@ -160,7 +160,7 @@ pytest                              # agente, ferramentas, API
 cd web && npm install && npm test   # interface
 ```
 
-São 792 testes, sem GPU nem rede. Python com FastAPI e SQLite no servidor; React 19, Vite, Tailwind e shadcn/ui na interface.
+São 803 testes, sem GPU nem rede. Python com FastAPI e SQLite no servidor; React 19, Vite, Tailwind e shadcn/ui na interface.
 
 ## Licença
 

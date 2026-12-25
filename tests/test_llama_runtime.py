@@ -272,10 +272,10 @@ def test_running_program_matches_by_prefix_and_ignores_own_children(monkeypatch)
     assert seen(process("ffmpeg.exe", 1, 1), process("chrome.exe", 1, 60)) is None
 
 
-def test_mtp_can_be_turned_off(tmp_path, monkeypatch):
+def test_mtp_is_opt_in(tmp_path, monkeypatch):
     monkeypatch.setattr(llama_runtime.sys, "platform", "win32")
-    assert "-NoMtp" not in start_command(_settings(tmp_path))
-    assert "-NoMtp" in start_command(_settings(tmp_path, llama_mtp=False))
+    assert "-NoMtp" in start_command(_settings(tmp_path))
+    assert "-NoMtp" not in start_command(_settings(tmp_path, llama_mtp=True))
 
 
 LOADED = b"I srv server_on_li: listening on http://127.0.0.1:8081\n"
@@ -286,7 +286,7 @@ def _crowded_card(tmp_path, monkeypatch, *, crash_with_mtp=False):
     """Runtime com o script de verdade no comando e um servidor falso que registra como foi ligado."""
     alive, spawned = [True], []
     runtime = LlamaRuntime(
-        _settings(tmp_path, llama_min_free_gb=0, llama_yield_to=()),
+        _settings(tmp_path, llama_min_free_gb=0, llama_yield_to=(), llama_mtp=True),
         _audit(),
         command=["powershell.exe", "-File", str(llama_runtime.START_SCRIPT)],
         transport=httpx.MockTransport(lambda request: _responses(health=200 if alive[0] else 404)(request)),
@@ -398,3 +398,16 @@ def test_a_model_turned_off_by_the_user_is_not_a_crash(tmp_path, monkeypatch):
     run(runtime.stop())
     assert run(runtime.recover()) is False
     assert spawned == []
+
+
+def test_light_mode_does_not_repeat_a_flag(tmp_path, monkeypatch):
+    """O PowerShell recusa o comando inteiro se um parâmetro vier duas vezes."""
+    runtime, alive, _spawned = _crowded_card(tmp_path, monkeypatch)
+    runtime.command.append("-NoMtp")
+    runtime._mtp, alive[0] = False, True
+    runtime.log_path.write_bytes(LOADED + LOST)
+    seen = []
+    popen = llama_runtime.subprocess.Popen
+    monkeypatch.setattr(llama_runtime.subprocess, "Popen", lambda command, **rest: seen.append(command) or popen(command, **rest))
+    assert run(runtime.ensure()) == "ready"
+    assert seen[0].count("-NoMtp") == 1 and seen[0][-2:] == ["-UBatch", "512"]

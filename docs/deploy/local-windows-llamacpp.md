@@ -34,29 +34,37 @@ O NICKEL faz isto sozinho no primeiro pedido (`LLAMA_AUTOSTART=true`). À mão, 
 .\scripts\windows\start-llama.ps1 -Port 8081 -Vision    # com fotos
 ```
 
-Padrão medido numa RX 6600 8 GB com 20 GB de RAM: `--n-cpu-moe 20` e `--load-mode none` (experts das 20 primeiras camadas residentes na RAM, o resto na GPU; velocidades na tabela do MTP, abaixo), contexto de 16k, um slot (`-np 1`) e `--jinja` (necessário para chamada de ferramentas). Espere a mensagem de que o servidor está escutando.
+Padrão medido numa RX 6600 8 GB com 20 GB de RAM: `--n-cpu-moe 20` e `--load-mode none` (experts das 20 primeiras camadas residentes na RAM, o resto na GPU; ~190 tok/s de leitura e 17 a 20 de escrita), contexto de 16k, um slot (`-np 1`) e `--jinja` (necessário para chamada de ferramentas). Espere a mensagem de que o servidor está escutando.
 
 O script também limita a memória, porque os padrões do llama-server são altos para este PC:
 
 - `--cache-ram 1024`: o cache de prompts tem teto padrão de 8 GB, e o log de novembro mostra que ele o atingiu e passou a descartar entradas.
 - `--ctx-checkpoints 8` (padrão: 32): o Gemma 4 guarda checkpoints grandes, e há relatos de falta de RAM com eles e o mmproj ([llama.cpp #21690](https://github.com/ggml-org/llama.cpp/issues/21690)).
-- **MTP** (`get-model.ps1 -OnlyMtp`, ~460 MB): um modelo auxiliar rascunha as próximas palavras. Medido em 23/12/2026, com as mesmas perguntas:
+- **MTP** (`LLAMA_MTP=true`; `get-model.ps1 -OnlyMtp`, ~460 MB; desligado por padrão desde 25/12/2026): um modelo auxiliar rascunha as próximas palavras. Medido em 23/12/2026, com as mesmas perguntas:
 
   | Configuração | Leitura | Escrita: texto | Escrita: resumo | Escrita: ferramenta |
   |---|---|---|---|---|
   | sem MTP, `-ub 2048` | 245 tok/s | 18,1 | 18,0 | 18,0 |
-  | **MTP, `-ub 1024` (padrão com o arquivo no PC)** | 198 tok/s | 21,3 | 28,3 | 28,6 |
+  | MTP, `-ub 1024` | 198 tok/s | 21,3 | 28,3 | 28,6 |
   | MTP, `-ub 512` | 147 tok/s | 20,7 | 27,9 | 28,7 |
   | MTP, `--no-host`, `--n-cpu-moe 22` | 152 tok/s | 19,8 | 25,9 | 27,0 |
   | MTP, `-ub 2048` | falta memória na placa | | | |
 
   No `nickel eval` do mesmo dia (22 cenários, 100% nos dois casos), a escrita foi de 17,4 para 24,4 tok/s, mas o tempo total empatou em 205,5 s: as respostas são curtas, e a leitura mais lenta consome o ganho. A primeira resposta depois de ligar foi de 13,4 para 15,6 s. O MTP compensa em respostas longas, resumos, rotinas e com "Pensar" ligado.
 
-  A folga é pequena dos dois lados: a VRAM fica em ~7,8 GB, e o Windows só deixa a GPU usar metade da RAM (as camadas na RAM ocupam ~8,9 GB dessa cota). Por isso `-NCpuMoe` maior piora: com 21, a leitura caiu para 12 tok/s. Se faltar memória, o NICKEL religa o modelo com `-NoMtp`; `LLAMA_MTP=false` desliga de vez.
+  **Por que vem desligado.** Ele ocupa ~1 GB a mais da placa e da RAM. Em 25/12/2026, com 992 MB da placa já em uso por programas comuns (Spotify, navegador, o próprio Windows), não coube: a leitura caiu para ~20 tok/s, a escrita para 5 a 7, e o Windows reiniciou a placa no meio da resposta (`ErrorDeviceLost`; evento *Display 4101*). Sem ele, até com 7,8 GB da placa ocupados:
+
+  | Sem MTP | Leitura (2.664 tokens) | Escrita | Placa | RAM livre |
+  |---|---|---|---|---|
+  | `-ub 512` | 141 tok/s | 18 a 20 | 7,3 GB | 5,2 GB |
+  | **`-ub 1024` (padrão)** | 191 tok/s | 18 a 20 | 7,4 GB | 5,4 GB |
+  | `-ub 2048` | 195 tok/s | 17 a 20 | 7,8 GB | 5,5 GB |
+
+  Com o MTP ligado, o NICKEL mede a placa e a RAM antes de carregar o modelo e o deixa de fora se faltar folga. Se a placa cair mesmo assim, religa o modelo no modo leve (sem MTP, `-ub 512`) e refaz o pedido uma vez. O Windows só deixa a placa usar metade da RAM, e as camadas do modelo ocupam ~8,9 GB dessa cota: por isso `-NCpuMoe` maior também piora (com 21, a leitura caiu para 12 tok/s).
 - **Instruções em disco** (`-SlotDir`, que o NICKEL preenche com `data/prompt-cache`): depois do primeiro turno, o começo fixo do prompt (instruções e ferramentas, sem nenhuma mensagem sua) fica salvo num arquivo de ~0,9 GB. Na próxima vez que o modelo liga, ele volta em 0,7 s em vez de ser relido. Medido em 23/12/2026: a primeira palavra, contada depois de ligar, foi de 19,1 para 6,7 s. São no máximo 4 arquivos (um por workspace, canal e modo Pensar); `LLAMA_PROMPT_CACHE=false` desliga.
 - **O disco manda no tempo de ligar.** São 13 GB lidos a cada partida. Num ADATA LEGEND 710 com 90% ocupado, o arquivo saía a ~275 MB/s e ligar levava de 66 a 83 s. Liberar 53 GB, sozinho, não mudou isso; regravar o arquivo depois de liberar, sim: ~915 MB/s, estáveis por 28 min, e 27 s para ligar. Com o disco cheio, a regravação só durou 5 minutos. Se a partida voltar a passar de um minuto, deixe ~20% do SSD livre e, com o modelo desligado, regrave: `robocopy D:\models D:\models\novo *.gguf /J`, confira os arquivos (`Get-FileHash`) e troque os antigos pelos novos.
 - **Modelo de conversa corrigido** (`scripts/windows/gemma4.jinja`, passado por `--chat-template-file`): é o do próprio Gemma 4, com um ramo a mais. O original fecha o bloco de raciocínio vazio no primeiro turno, mas não depois de uma ferramenta. O modelo então o abria sozinho, e às vezes o llama.cpp (build b12532) cortava a resposta transmitida em `thought`. Em 23/12/2026 isso aconteceu em 4 de 9 pesquisas de um teste. Se ainda acontecer, o NICKEL refaz o pedido sem transmissão.
-- `-ub 2048` (sem MTP): não economiza memória, mas lê o prompt mais rápido (221 tok/s, contra 141 com o padrão de 512), e a escrita cai 3%. Reduza com `-UBatch` se faltar VRAM.
+- `-ub 1024`: lê o pedido 35% mais rápido que o padrão de 512 do llama.cpp. Reduza com `-UBatch 512` se faltar VRAM.
 - `--sleep-idle-seconds`: ocioso, o servidor descarrega o modelo e o recarrega no pedido seguinte.
 - `LLAMA_MIN_FREE_GB=12` no `.env`: com menos RAM livre, o NICKEL não liga o modelo. Em 23/12, com 10,9 GB livres e um vídeo renderizando, a memória virtual acabou e o PC travou por ~25 min.
 - Com `-Vision`, o mmproj fica na CPU (`--no-mmproj-offload`) porque a VRAM já está quase cheia, e cada foto usa até 280 tokens.
@@ -76,7 +84,7 @@ Mostra tokens/s de prefill e de geração (prompt curto e longo) e a RAM livre a
 | Geração abaixo de ~5 tokens/s | Confira se a GPU é usada (log do servidor deve citar Vulkan e a RX 6600); não use `-Mmap` (com mmap o Windows pagina os experts do disco e o prefill cai para ~4 tok/s); reduza `-Ctx` |
 | RAM livre abaixo de ~2 GB | Feche o navegador, use `-Quant IQ3_M` ou `-Ctx 8192` |
 | VRAM sobrando | Reduza `-NCpuMoe` (ex.: `-NCpuMoe 18`) para trazer camadas de experts para a GPU e acelerar; repita o benchmark |
-| Falha de memória na GPU | Sem MTP, aumente `-NCpuMoe` (ex.: 22) ou use `-NCpuMoe -1` (`--cpu-moe`) |
+| Falha de memória na GPU | Feche programas que usam a placa, use `-UBatch 512` ou `-NCpuMoe -1` (`--cpu-moe`) |
 
 ## 5. Configurar o NICKEL
 

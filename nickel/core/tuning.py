@@ -75,7 +75,7 @@ FIELDS: tuple[Field, ...] = (
     Field("web_search", "Respostas", "Pesquisar na internet", "Sem isto, ele responde só com o que sabe e com as suas notas.", "bool"),
     Field("llama_idle_minutes", "Modelo", "Desligar depois de parado", "Tempo sem uso até o modelo sair da memória. 0 = nunca.", "int", 0, 240, 5, "min", when="model"),
     Field("llama_min_free_gb", "Modelo", "RAM livre para ligar", "Com menos que isto, o modelo não liga, para o PC não travar.", "float", 0, 18, 0.5, "GB"),
-    Field("llama_mtp", "Modelo", "Escrita acelerada (MTP)", "Escreve cerca de 40% mais rápido e lê um pouco mais devagar.", "bool", when="model"),
+    Field("llama_mtp", "Modelo", "Escrita acelerada (MTP)", "Escreve até 40% mais rápido, mas ocupa mais ~1 GB da placa e da RAM. Com outros programas abertos, pode reiniciar a placa.", "bool", when="model"),
     Field("llm_vision", "Modelo", "Aceitar fotos", "A primeira foto religa o modelo com a visão.", "bool", when="model"),
     Field("edge_tts_voice", "Voz", "Voz", "Quem fala as respostas no PC.", "choice", options=VOICES),
     Field("edge_tts_rate", "Voz", "Velocidade da fala", "", "choice", options=RATES),

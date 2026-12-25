@@ -46,8 +46,8 @@ START_TIMEOUT = 480.0  # segundos: a carga leva de 1 a 2 min; com o disco ocupad
 POLL = 0.5
 RENDER_POLL = 5.0
 CRITICAL_FREE_GB = 1.0  # abaixo disso, nem espera o turno em curso terminar
-NO_VRAM = "faltou memória na placa de vídeo: religo o modelo sem o rascunho (MTP), um pouco mais lento e com mais folga"
-CROWDED = "outros programas ocupam a placa de vídeo ou a RAM: ligo o modelo sem o rascunho (MTP), que precisa de ~1 GB em cada uma"
+NO_VRAM = "faltou memória na placa de vídeo: religo o modelo no modo leve, um pouco mais lento e com mais folga"
+CROWDED = "outros programas ocupam a placa de vídeo ou a RAM: ligo o modelo sem a escrita acelerada (MTP), que precisa de ~1 GB em cada uma"
 # O rascunho só compensa com folga. Em 25/12/2026, com 992 MB da placa e 7,8 GB de RAM ocupados por outros programas, a
 # leitura caiu de ~200 para 20 tokens/s, e o Windows reiniciou a placa no meio da resposta (ErrorDeviceLost).
 MTP_MAX_VRAM_MB = 700  # ocupados por outros programas
@@ -126,7 +126,7 @@ class LlamaRuntime:
         self._client = httpx.AsyncClient(timeout=3.0, transport=transport)
         self._process: subprocess.Popen | None = None
         self._lock = asyncio.Lock()
-        self._lean = False  # a execução atual está sem o MTP
+        self._lean = False  # a execução atual está no modo leve: sem o MTP e com lotes de leitura menores
         self._dismissed = True  # desligado a pedido (ou nunca ligado): uma queda agora não é falha
         self._loaded_prompt: Path | None = None  # instruções que estão no slot do servidor
         self._model_file = ""
@@ -211,23 +211,23 @@ class LlamaRuntime:
             return "ready"
 
     async def _start(self, vision: bool, started: float) -> None:
-        """Sobe o servidor. Sem o rascunho (MTP) se faltou memória na placa agora ou durante o último uso; na seguinte ele volta."""
-        reason = NO_VRAM if self._mtp and await asyncio.to_thread(self._gpu_failed, in_use=True) else None
+        """Sobe o servidor. No modo leve se faltou memória na placa agora ou durante o último uso; na partida seguinte volta ao normal."""
+        reason = NO_VRAM if self._managed and await asyncio.to_thread(self._gpu_failed, in_use=True) else None
         if self._mtp and reason is None and await asyncio.to_thread(_crowded):
             reason = CROWDED
         for lean in (True,) if reason else (False, True):
-            if lean and self._mtp:
+            if lean:
                 self.audit.record(
                     "model", self.settings.llm_model, "starting", {"port": self.port, "vision": vision, "detail": reason or NO_VRAM}
                 )
-            await asyncio.to_thread(self._spawn, vision, lean and self._mtp)
+            await asyncio.to_thread(self._spawn, vision, lean)
             if self.prompts is not None and not vision:
                 await asyncio.to_thread(self.prompts.hold)
             try:
                 await self._wait_ready(started)
                 return
             except LlamaError:
-                if lean or not self._mtp or not self._gpu_failed():
+                if lean or not self._managed or not self._gpu_failed():
                     raise
                 await asyncio.to_thread(self._stop)
 
@@ -271,7 +271,7 @@ class LlamaRuntime:
             model = f"{self._model_file}:{stat.st_size}:{stat.st_mtime_ns}"
         except OSError:
             model = self.settings.llm_model
-        return self.prompts.path(f"{model}|{self.settings.llm_num_ctx}|{self._lean}", system, tools, think)
+        return self.prompts.path(f"{model}|{self.settings.llm_num_ctx}|{self._mtp and not self._lean}", system, tools, think)
 
     async def recall(self, system: str, tools: list[dict[str, Any]] | None, think: bool) -> None:
         """Antes de um turno: põe no servidor as instruções guardadas, se as que estão lá são outras."""
@@ -379,7 +379,8 @@ class LlamaRuntime:
                     [
                         *self.command,
                         *(["-Vision"] if vision and self.vision_on_demand else []),
-                        *(["-NoMtp"] if lean else []),
+                        *(["-UBatch", "512"] if lean else []),
+                        *(["-NoMtp"] if lean and "-NoMtp" not in self.command else []),  # repetido, o PowerShell recusa
                     ],
                     stdin=subprocess.DEVNULL,
                     stdout=output,

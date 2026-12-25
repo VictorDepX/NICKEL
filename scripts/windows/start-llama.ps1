@@ -32,7 +32,7 @@ param(
     [int]$IdleSeconds = 0,
     [int]$CacheRam = 1024,
     [int]$Checkpoints = 8,
-    [int]$UBatch = 0,  # 0: 2048, ou 1024 com o MTP
+    [int]$UBatch = 1024,  # 2048 lê só 2% mais rápido e ocupa mais 370 MB da placa
     [string]$Mtp = "D:\models\mtp-gemma-4-26B-A4B-it.gguf",
     [switch]$NoMtp,
     [string]$SlotDir = "",  # pasta das instruções já lidas (o NICKEL a informa)
@@ -72,7 +72,6 @@ $ErrorActionPreference = "Continue"
 $help = (& $server.FullName --help 2>&1 | Out-String)
 $ErrorActionPreference = "Stop"
 $useMtp = -not $NoMtp -and $Mtp -and (Test-Path $Mtp) -and $help -match "draft-mtp"
-if ($UBatch -le 0) { $UBatch = if ($useMtp) { 1024 } else { 2048 } }
 
 $serverArgs = @(
     "-m", $Model,
