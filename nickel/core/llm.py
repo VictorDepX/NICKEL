@@ -250,7 +250,7 @@ def _error_text(error: Any) -> str:
 
 
 def _json_lines_error(exc: Exception) -> LLMError:
-    return LLMError(f"Streaming interrompido: {exc}")
+    return LLMError(str(exc) or "a conexão com o modelo caiu no meio da resposta")
 
 
 def _openai_usage(usage: dict[str, Any], timings: dict[str, Any]) -> dict[str, float]:

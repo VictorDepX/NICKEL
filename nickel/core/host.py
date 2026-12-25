@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -91,6 +92,26 @@ def ollama_model() -> bool:
             except psutil.Error:
                 pass
     return False
+
+
+_VRAM_SCRIPT = (
+    r"(Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage').CounterSamples"
+    " | Measure-Object CookedValue -Maximum | ForEach-Object { [long]$_.Maximum }"
+)
+
+
+def vram_used_mb() -> int | None:
+    """Memória da placa de vídeo em uso por todos os programas (Windows). None quando não dá para medir."""
+    if sys.platform != "win32":
+        return None
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", _VRAM_SCRIPT],
+            capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW, check=False,
+        )  # fmt: skip
+        return int(done.stdout.strip()) // 2**20
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
 
 
 def _ended(process: psutil.Process, deadline: float) -> bool:

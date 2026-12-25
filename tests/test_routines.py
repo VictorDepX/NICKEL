@@ -38,6 +38,9 @@ class FakeLlama:
     async def keep(self, *_):
         pass
 
+    async def recover(self):
+        return False
+
     async def stop(self):
         self.now, self.stopped = "off", self.stopped + 1
         return True

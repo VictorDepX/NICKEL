@@ -811,6 +811,7 @@ class Agent:
         extra: dict[str, Any] = {"options": options} if options else {}
         known_ids = known_action_ids(history)
         retried = False
+        recovered = False
 
         for step in range(settings.agent_max_steps):
             stats.steps = step + 1
@@ -844,32 +845,47 @@ class Agent:
                         turn.on_text("delta", text)
 
             call_extra = {**extra, "on_delta": on_delta} if tracker is not None else extra
-            started = time.monotonic()
-            try:
+            while True:  # repete só quando o modelo caiu e foi religado
+                started = time.monotonic()
                 try:
-                    if step == 0 and not cloud and self.services.llama is not None:
-                        await self._unless_stopped(self.services.llama.recall(system, tools, bool(think)))
-                    reply = await self._unless_stopped(llm.chat(messages, tools, **call_extra))
-                    if step == 0 and not cloud and self.services.llama is not None:
-                        self._instructions = (system, tools, bool(think))
-                finally:  # o raciocínio parcial fecha também quando a chamada falha
-                    if tracker is not None:
-                        tracker.finish()
-            except _Stopped:
-                self.services.audit.record("llm", model, "done", {"step": step, "stopped": True}, duration_ms=_elapsed_ms(started))
-                text = strip_fake_action_marker("".join(written)).strip()
-                return AgentReply(text=f"{text}\n\n{STOPPED}" if text else STOPPED, tools=executed, links=ctx.links, stopped=True)
-            except LLMError as exc:
-                self.services.audit.record(
-                    "llm", model, "error", {"step": step, "detail": str(exc)}, duration_ms=_elapsed_ms(started)
-                )
-                stats.error = str(exc)
-                return AgentReply(text=f"O modelo local não respondeu ({exc}).", tools=executed, links=ctx.links, failed=True)
-            except Exception as exc:  # erro inesperado: fecha o llm/start antes de propagar
-                self.services.audit.record(
-                    "llm", model, "error", {"step": step, "detail": str(exc)}, duration_ms=_elapsed_ms(started)
-                )
-                raise
+                    try:
+                        if step == 0 and not cloud and self.services.llama is not None:
+                            await self._unless_stopped(self.services.llama.recall(system, tools, bool(think)))
+                        reply = await self._unless_stopped(llm.chat(messages, tools, **call_extra))
+                        if step == 0 and not cloud and self.services.llama is not None:
+                            self._instructions = (system, tools, bool(think))
+                    finally:  # o raciocínio parcial fecha também quando a chamada falha
+                        if tracker is not None:
+                            tracker.finish()
+                except _Stopped:
+                    self.services.audit.record("llm", model, "done", {"step": step, "stopped": True}, duration_ms=_elapsed_ms(started))
+                    text = strip_fake_action_marker("".join(written)).strip()
+                    return AgentReply(text=f"{text}\n\n{STOPPED}" if text else STOPPED, tools=executed, links=ctx.links, stopped=True)
+                except LLMError as exc:
+                    self.services.audit.record(
+                        "llm", model, "error", {"step": step, "detail": str(exc)}, duration_ms=_elapsed_ms(started)
+                    )
+                    if not cloud and not recovered and self.services.llama is not None:
+                        recovered = True  # uma vez por turno: se a placa cair de novo, o usuário precisa saber
+                        try:
+                            again = await self._unless_stopped(self.services.llama.recover())
+                        except _Stopped:
+                            return AgentReply(text=STOPPED, tools=executed, links=ctx.links, stopped=True)
+                        if again:
+                            written.clear()
+                            if turn.on_text is not None:
+                                turn.on_text("reset", "")
+                            if tracker is not None:
+                                tracker = ReasoningTracker(self.services.audit, step=step, tool_names=tool_names)
+                            continue
+                    stats.error = str(exc)
+                    return AgentReply(text=f"O modelo local não respondeu ({exc}).", tools=executed, links=ctx.links, failed=True)
+                except Exception as exc:  # erro inesperado: fecha o llm/start antes de propagar
+                    self.services.audit.record(
+                        "llm", model, "error", {"step": step, "detail": str(exc)}, duration_ms=_elapsed_ms(started)
+                    )
+                    raise
+                break
             elapsed = _elapsed_ms(started)
             done: dict[str, Any] = {"step": step, "duration_ms": elapsed}
             done.update({key: reply.usage[key] for key in _USAGE_KEYS if key in reply.usage})

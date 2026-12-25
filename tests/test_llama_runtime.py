@@ -294,6 +294,7 @@ def _crowded_card(tmp_path, monkeypatch, *, crash_with_mtp=False):
     runtime.log_path.parent.mkdir(parents=True)
     monkeypatch.setattr(runtime, "_stop", lambda: alive.__setitem__(0, False) or True)
     monkeypatch.setattr(llama_runtime, "ollama_model", lambda: False)
+    monkeypatch.setattr(llama_runtime, "_crowded", lambda: False)
 
     def popen(command, stdout, **_):
         mtp = "-NoMtp" not in command
@@ -360,3 +361,40 @@ def test_only_the_model_process_of_ollama_counts(monkeypatch, name, path, busy):
     process = types.SimpleNamespace(info={"name": name}, exe=lambda: path)
     monkeypatch.setattr(host.psutil, "process_iter", lambda _fields: [process])
     assert host.ollama_model() is busy
+
+
+LOST = b"E ggml_vulkan: device lost on Vulkan0\nE srv update_slots: decode() failed: vk::Queue::submit: ErrorDeviceLost\n"
+
+
+def test_no_mtp_when_other_programs_take_the_card_or_the_ram(tmp_path, monkeypatch):
+    runtime, alive, spawned = _crowded_card(tmp_path, monkeypatch)
+    alive[0] = False
+    monkeypatch.setattr(llama_runtime, "_crowded", lambda: True)
+    assert run(runtime.ensure()) == "ready"
+    assert spawned == ["sem mtp"]
+
+
+@pytest.mark.parametrize(
+    ("free", "used", "crowded"), [(14.2, 300, False), (14.2, 992, True), (12.1, 300, True), (14.2, None, False)]
+)
+def test_what_counts_as_crowded(monkeypatch, free, used, crowded):
+    monkeypatch.setattr(llama_runtime, "_free_gb", lambda: free)
+    monkeypatch.setattr(llama_runtime, "vram_used_mb", lambda: used)
+    assert llama_runtime._crowded() is crowded
+
+
+def test_recovers_after_windows_resets_the_card(tmp_path, monkeypatch):
+    runtime, alive, spawned = _crowded_card(tmp_path, monkeypatch)
+    assert run(runtime.ensure()) == "ready"  # já estava ligado
+    assert run(runtime.recover()) is False  # erro qualquer, com a placa bem: não religa
+    runtime.log_path.write_bytes(LOADED + LOST)  # o servidor ainda responde, mas a placa se foi
+    assert run(runtime.recover()) is True
+    assert spawned == ["sem mtp"]
+
+
+def test_a_model_turned_off_by_the_user_is_not_a_crash(tmp_path, monkeypatch):
+    runtime, alive, spawned = _crowded_card(tmp_path, monkeypatch)
+    run(runtime.ensure())
+    run(runtime.stop())
+    assert run(runtime.recover()) is False
+    assert spawned == []

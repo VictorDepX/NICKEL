@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 import httpx
 import psutil
 
-from nickel.core.host import NO_WINDOW, kill_tree, listener, ollama_model, running_program
+from nickel.core.host import NO_WINDOW, kill_tree, listener, ollama_model, running_program, vram_used_mb
 from nickel.core.prompt_cache import PromptCache
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -47,6 +47,12 @@ POLL = 0.5
 RENDER_POLL = 5.0
 CRITICAL_FREE_GB = 1.0  # abaixo disso, nem espera o turno em curso terminar
 NO_VRAM = "faltou memória na placa de vídeo: religo o modelo sem o rascunho (MTP), um pouco mais lento e com mais folga"
+CROWDED = "outros programas ocupam a placa de vídeo ou a RAM: ligo o modelo sem o rascunho (MTP), que precisa de ~1 GB em cada uma"
+# O rascunho só compensa com folga. Em 25/12/2026, com 992 MB da placa e 7,8 GB de RAM ocupados por outros programas, a
+# leitura caiu de ~200 para 20 tokens/s, e o Windows reiniciou a placa no meio da resposta (ErrorDeviceLost).
+MTP_MAX_VRAM_MB = 700  # ocupados por outros programas
+MTP_MIN_FREE_GB = 13.5
+_GPU_FAILURES = (b"ErrorOutOfDeviceMemory", b"ErrorDeviceLost")
 OLLAMA = "Ollama"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _PROVIDERS = {"llamacpp", "llama.cpp", "llama-server"}
@@ -121,6 +127,7 @@ class LlamaRuntime:
         self._process: subprocess.Popen | None = None
         self._lock = asyncio.Lock()
         self._lean = False  # a execução atual está sem o MTP
+        self._dismissed = True  # desligado a pedido (ou nunca ligado): uma queda agora não é falha
         self._loaded_prompt: Path | None = None  # instruções que estão no slot do servidor
         self._model_file = ""
         cached = settings.llama_prompt_cache and str(START_SCRIPT) in (self.command or [])
@@ -174,13 +181,14 @@ class LlamaRuntime:
         """Garante um servidor respondendo. Devolve `ready` ou `sleeping` (o próximo pedido recarrega o modelo)."""
         async with self._lock:  # duas mensagens juntas não sobem dois servidores
             state = await self.state()
-            if state in {"ready", "sleeping"} and self._mtp and await asyncio.to_thread(self._ran_out_of_vram):
-                await asyncio.to_thread(self._stop)  # `_start` o religa sem o rascunho
+            if state in {"ready", "sleeping"} and self._managed and await asyncio.to_thread(self._gpu_failed):
+                await asyncio.to_thread(self._stop)  # responde, mas a placa já não atende; `_start` o religa sem o rascunho
                 state = "off"
             if state in {"off", "sleeping"}:
                 self._loaded_prompt = None
                 await self._check_room()
             if state in {"ready", "sleeping"} and not self._wrong_vision(state, vision):
+                self._dismissed = False
                 return state
             started = time.monotonic()
             self.audit.record("model", self.settings.llm_model, "starting", {"port": self.port, "vision": vision})
@@ -204,10 +212,14 @@ class LlamaRuntime:
 
     async def _start(self, vision: bool, started: float) -> None:
         """Sobe o servidor. Sem o rascunho (MTP) se faltou memória na placa agora ou durante o último uso; na seguinte ele volta."""
-        crowded = self._mtp and await asyncio.to_thread(self._ran_out_of_vram, in_use=True)
-        for lean in (True,) if crowded else (False, True):
+        reason = NO_VRAM if self._mtp and await asyncio.to_thread(self._gpu_failed, in_use=True) else None
+        if self._mtp and reason is None and await asyncio.to_thread(_crowded):
+            reason = CROWDED
+        for lean in (True,) if reason else (False, True):
             if lean and self._mtp:
-                self.audit.record("model", self.settings.llm_model, "starting", {"port": self.port, "vision": vision, "detail": NO_VRAM})
+                self.audit.record(
+                    "model", self.settings.llm_model, "starting", {"port": self.port, "vision": vision, "detail": reason or NO_VRAM}
+                )
             await asyncio.to_thread(self._spawn, vision, lean and self._mtp)
             if self.prompts is not None and not vision:
                 await asyncio.to_thread(self.prompts.hold)
@@ -215,9 +227,25 @@ class LlamaRuntime:
                 await self._wait_ready(started)
                 return
             except LlamaError:
-                if lean or not self._mtp or not self._ran_out_of_vram():
+                if lean or not self._mtp or not self._gpu_failed():
                     raise
                 await asyncio.to_thread(self._stop)
+
+    async def recover(self) -> bool:
+        """Um pedido falhou: se foi porque a placa caiu ou o servidor morreu, religa o modelo. True: vale repetir o pedido."""
+        if self._dismissed or not self._managed:
+            return False
+        async with self._lock:
+            if not await asyncio.to_thread(self._gpu_failed) and await self.state() != "off":
+                return False
+            self.audit.record("model", self.settings.llm_model, "error", {"detail": "a placa de vídeo ou o modelo caiu no meio da resposta; religando"})
+            await asyncio.to_thread(self._stop)
+        try:
+            await self.ensure(vision=bool(self.vision))
+        except LlamaError as exc:
+            log.warning("o modelo não religou depois da queda: %s", exc)
+            return False
+        return True
 
     async def warm(self) -> None:
         """Liga o modelo e, se ele estava em repouso, pede um token para trazê-lo de volta à memória."""
@@ -274,6 +302,7 @@ class LlamaRuntime:
 
     async def stop(self) -> bool:
         """Encerra o `llama-server` da porta configurada (e só ele). Devolve False se não havia nenhum."""
+        self._dismissed = True
         async with self._lock:
             stopped = await asyncio.to_thread(self._stop)
             if self.prompts is not None:
@@ -331,6 +360,10 @@ class LlamaRuntime:
         self.audit.record("model", self.settings.llm_model, "error", {"detail": detail})
         raise LlamaError(detail)
 
+    @property
+    def _managed(self) -> bool:
+        return str(START_SCRIPT) in (self.command or [])
+
     def _alive(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
@@ -338,6 +371,7 @@ class LlamaRuntime:
         if self._alive():
             return
         self._lean = lean
+        self._dismissed = False
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with open(self.log_path, "wb") as output:
@@ -364,8 +398,8 @@ class LlamaRuntime:
             await asyncio.sleep(POLL)
         raise LlamaError(f"o llama-server não ficou pronto em {self.start_timeout:.0f} s (veja {self.log_path})")
 
-    def _ran_out_of_vram(self, in_use: bool = False) -> bool:
-        """A execução atual (ou a última) do llama-server ficou sem memória na placa?
+    def _gpu_failed(self, in_use: bool = False) -> bool:
+        """Na execução atual (ou na última), a placa ficou sem memória ou foi reiniciada pelo Windows?
 
         `in_use`: só conta se foi depois de carregar. Uma carga que falhou diz mais sobre o que estava aberto na hora.
         """
@@ -373,8 +407,8 @@ class LlamaRuntime:
             log_text = self.log_path.read_bytes()
         except OSError:
             return False
-        failed = log_text.find(b"ErrorOutOfDeviceMemory")
-        return failed >= 0 and (not in_use or 0 <= log_text.find(b"listening on http") < failed)
+        found = [at for mark in _GPU_FAILURES if (at := log_text.find(mark)) >= 0]
+        return bool(found) and (not in_use or 0 <= log_text.find(b"listening on http") < min(found))
 
     def _log_tail(self) -> str:
         try:
@@ -396,6 +430,11 @@ class LlamaRuntime:
                 log.warning("O processo do llama-server demorou para encerrar.")
         self._process = None
         return stopped
+
+
+def _crowded() -> bool:
+    """Falta folga para o rascunho (MTP)? Medido antes de ligar, então conta só os outros programas."""
+    return _free_gb() < MTP_MIN_FREE_GB or (vram_used_mb() or 0) > MTP_MAX_VRAM_MB
 
 
 def _free_gb() -> float:
