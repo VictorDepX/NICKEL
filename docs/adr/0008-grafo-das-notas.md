@@ -15,7 +15,11 @@
 | `summary` no índice, 5 trechos | 18/20 | 10/20 |
 | **`summary` e 6 vizinhas (adotado)** | **19/20** | **19/20** |
 
-As vizinhas custam ~170 tokens por busca. A medida é da busca, não da resposta do modelo, e as perguntas foram escritas por quem fez a mudança.
+As vizinhas custam ~170 tokens por busca. As perguntas foram escritas por quem fez a mudança.
+
+**Na resposta final o ganho é menor.** 10 das perguntas ligadas foram ao Gemma 4 26B com e sem as vizinhas (as duas com `summary`): duas respostas melhoraram (uma de errada para certa, outra de errada para incompleta), nenhuma piorou, e duas seguiram incompletas ou erradas nos dois casos. Sem as vizinhas, o modelo compensa em parte abrindo notas e buscando de novo. Tempo parecido: 20 s contra 19 s por pergunta.
+
+Montagem no PC: ~6,5 s para o vault inteiro, em segundo plano e só quando uma nota muda.
 
 ## Decisões
 
