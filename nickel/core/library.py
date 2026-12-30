@@ -300,8 +300,8 @@ class Library:
         return [self._linked(item.ref, item.via) for item in near]
 
     def _linked(self, ref: str, via: str = "") -> Linked:
-        chunks = self.index.chunks("note", ref)
-        return Linked(ref, self.graph.about(ref, chunks[0].text if chunks else ""), via)
+        opening = "\n".join(chunk.text for chunk in self.index.chunks("note", ref)[:3])  # o primeiro pode ter só as tags
+        return Linked(ref, self.graph.about(ref, opening), via)
 
     async def note_links(self, ref: str, *, limit: int = 20) -> tuple[list[Linked], int]:
         """(notas ligadas a esta, nos dois sentidos; quantas existem ao todo)."""
