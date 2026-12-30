@@ -40,6 +40,7 @@ NO_VISION = (
 )
 TOOL_ROOM = 2500  # tokens reservados para o resultado de uma ferramenta ao decidir o que do histórico cabe
 CLOUD_FILE_TOKENS = 24000  # teto do prompt com arquivos quando o modelo é de nuvem
+QUESTION_KEPT = 300  # caracteres da pergunta guardados na auditoria, para o Monitor dizer o que foi pedido
 IMAGE_MEMORY = 4  # mensagens: até aqui, "e a cor dela?" ainda enxerga a última imagem
 
 _USAGE_KEYS = ("prompt_tokens", "completion_tokens", "tokens_per_second")
@@ -371,7 +372,7 @@ class Agent:
             results.append(await self._run_tool(name, ctx, arguments))
             return AgentReply(text=results[0].summary)
 
-        await self._traced(channel, 0, body)
+        await self._traced(channel, "", body)
         return results[0]
 
     async def _unless_stopped(self, work: Awaitable[Any]) -> Any:
@@ -397,15 +398,15 @@ class Agent:
             if self.busy:  # um modelo só: os turnos rodam um por vez, e a GUI mostra "na fila"
                 self.services.audit.record("turn", turn.channel, "queued", {"channel": turn.channel})
             async with self._lock:
-                return await self._traced(turn.channel, len(turn.text), lambda stats: self._handle(turn, stats), turn.chat)
+                return await self._traced(turn.channel, turn.text, lambda stats: self._handle(turn, stats), turn.chat)
 
     async def confirm(self, action_id: str, channel: str = "ui") -> AgentReply:
         async with self._lock:
-            return await self._traced(channel, 0, lambda stats: self._confirm(action_id, channel), self._chat_of(action_id))
+            return await self._traced(channel, "", lambda stats: self._confirm(action_id, channel), self._chat_of(action_id))
 
     async def cancel(self, action_id: str, channel: str = "ui") -> AgentReply:
         async with self._lock:
-            return await self._traced(channel, 0, lambda stats: self._cancel(action_id, channel), self._chat_of(action_id))
+            return await self._traced(channel, "", lambda stats: self._cancel(action_id, channel), self._chat_of(action_id))
 
     def _chat_of(self, action_id: str) -> str | None:
         pending = self.services.pending.get(action_id)
@@ -496,7 +497,7 @@ class Agent:
 
     # ---------------------------------------------------------------- internos
     async def _traced(
-        self, channel: str, chars: int, body: Callable[[_TurnStats], Awaitable[AgentReply]], chat: str | None = None
+        self, channel: str, text: str, body: Callable[[_TurnStats], Awaitable[AgentReply]], chat: str | None = None
     ) -> AgentReply:
         """Roda um turno num `run_scope` (reaproveita o do chamador, se houver), entre `turn/start` e `turn/done` (ou `turn/error`)."""
         audit = self.services.audit
@@ -507,7 +508,9 @@ class Agent:
                 "turn",
                 channel,
                 "start",
-                {"channel": channel, "workspace": self.services.workspaces.active().id, "chars": chars} | ({"chat": chat} if chat else {}),
+                {"channel": channel, "workspace": self.services.workspaces.active().id, "chars": len(text)}
+                | ({"text": text[:QUESTION_KEPT]} if text else {})
+                | ({"chat": chat} if chat else {}),
             )
             try:
                 reply = await body(stats)

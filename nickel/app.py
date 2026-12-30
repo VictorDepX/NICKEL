@@ -10,9 +10,10 @@ import threading
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, unquote, urlsplit
 
+import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,6 +36,7 @@ from nickel.core.trace import new_run_id, run_scope
 from nickel.core.routines import RoutineError, RoutineRunner
 from nickel.core.skills import ToolRegistry
 from nickel.core.sysmon import MemorySampler
+from nickel.integrations.spotify import SpotifyError
 from nickel.mcp_server import EXPOSED
 from nickel.services import SPEECH_MAX_CHARS, Services, build_services
 from nickel.skills import build_registry
@@ -913,6 +915,18 @@ def create_app(
             headers={"Content-Disposition": f'attachment; filename="nickel-{safe}.md"'},
         )
 
+    # ------------------------------------------------------------------ Memória viva (Monitor)
+    @app.get("/api/notes/map")
+    async def notes_map() -> dict[str, Any]:
+        library = services.library
+        if library is None or not library.has_notes:
+            return {"notes": [], "links": []}
+        return await asyncio.to_thread(library.map)
+
+    @app.get("/api/notes/readings")
+    async def notes_readings(limit: int = 8) -> list[dict[str, Any]]:
+        return services.audit.readings(max(1, min(limit, 50)))
+
     @app.get("/api/memory")
     async def memory() -> list[dict[str, Any]]:
         return services.memory.all()
@@ -930,6 +944,32 @@ def create_app(
     @app.delete("/api/memory/{key}")
     async def forget(key: str) -> dict[str, Any]:
         return {"deleted": services.memory.delete(key)}
+
+    # ------------------------------------------------------------------ Spotify (cartão do Início)
+    @app.get("/api/spotify")
+    async def spotify_player() -> dict[str, Any]:
+        """Estado da conta e do player. Erro da API vira `error`: o cartão mostra o motivo sem derrubar a tela."""
+        if services.spotify is None:
+            return {"status": "disabled", "track": None}
+        status = services.spotify.status()
+        if status["status"] != "ready":
+            return {**status, "track": None}
+        try:
+            return {"status": "ready", "track": await services.spotify.player()}
+        except (SpotifyError, httpx.HTTPError) as exc:
+            return {"status": "ready", "track": None, "error": str(exc) or type(exc).__name__}
+
+    @app.post("/api/spotify/{action}")
+    async def spotify_control(action: Literal["play", "pause", "next", "previous"]) -> dict[str, bool]:
+        if services.spotify is None or services.spotify.status()["status"] != "ready":
+            raise HTTPException(409, "O Spotify não está conectado.")
+        try:
+            await getattr(services.spotify, action)()
+        except SpotifyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "Sem resposta do Spotify.") from exc
+        return {"ok": True}
 
     # ------------------------------------------------------------------ OAuth
     @app.get("/auth/google/start", include_in_schema=False)
@@ -952,8 +992,6 @@ def create_app(
 
     @app.get("/auth/spotify/start", include_in_schema=False)
     async def spotify_start():
-        from nickel.integrations.spotify import SpotifyError
-
         try:
             return RedirectResponse(services.spotify.start())
         except SpotifyError as exc:

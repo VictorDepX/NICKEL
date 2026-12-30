@@ -225,5 +225,23 @@ class SpotifyClient:
             "is_playing": data.get("is_playing", False),
         }
 
+    async def player(self) -> dict[str, Any] | None:
+        """O que está no player, para o cartão do Início: faixa, capa, posição e aparelho. None = nada aberto."""
+        data = await self._api("GET", "/me/player")
+        item = (data or {}).get("item")
+        if not item:
+            return None
+        images = (item.get("album") or item).get("images") or []  # podcast traz as imagens no próprio item
+        cover = min((image for image in images if (image.get("width") or 0) >= 150), key=lambda image: image["width"], default=None)
+        return {
+            "name": item.get("name") or "",
+            "artists": ", ".join(a.get("name", "") for a in item.get("artists") or []) or (item.get("show") or {}).get("name", ""),
+            "image": (cover or (images[0] if images else {})).get("url"),
+            "is_playing": bool(data.get("is_playing")),
+            "progress_ms": data.get("progress_ms") or 0,
+            "duration_ms": item.get("duration_ms") or 0,
+            "device": (data.get("device") or {}).get("name") or "",
+        }
+
     async def aclose(self) -> None:
         await self._http.aclose()

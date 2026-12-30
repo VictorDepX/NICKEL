@@ -332,6 +332,15 @@ class SearchIndex:
             ).fetchone()
         return {"documents": documents, "chunks": row["chunks"], "pending": row["chunks"] - row["embedded"]}
 
+    def sizes(self, source: str) -> dict[str, int]:
+        """Quantos trechos tem cada documento."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT d.ref, COUNT(c.id) AS chunks FROM documents d LEFT JOIN chunks c ON c.source = d.source AND c.ref = d.ref"
+                " WHERE d.source = ? GROUP BY d.ref", (source,)
+            ).fetchall()
+        return {row["ref"]: row["chunks"] for row in rows}
+
     def chunks(self, source: str, ref: str) -> list[Chunk]:
         with self._lock:
             rows = self._conn.execute(

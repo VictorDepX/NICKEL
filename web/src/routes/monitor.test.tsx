@@ -73,7 +73,7 @@ beforeEach(() => {
 const eventRows = () => within(screen.getByRole("list", { name: "Eventos" })).getAllByRole("listitem");
 
 test("'Só erros' esconde os eventos que não são erro", () => {
-  renderWithProviders(<Monitor />, "/monitor");
+  renderWithProviders(<Monitor />, "/monitor?ver=detalhes");
   expect(eventRows()).toHaveLength(4);
   fireEvent.click(screen.getByRole("button", { name: "Só erros" }));
   const rows = eventRows();
@@ -83,7 +83,7 @@ test("'Só erros' esconde os eventos que não são erro", () => {
 });
 
 test("filtro por tipo esconde os eventos daquele tipo", () => {
-  renderWithProviders(<Monitor />, "/monitor");
+  renderWithProviders(<Monitor />, "/monitor?ver=detalhes");
   const filters = screen.getByRole("group", { name: "Filtrar por tipo de evento" });
   fireEvent.click(within(filters).getByRole("button", { name: "tool" }));
   expect(eventRows()).toHaveLength(2);
@@ -91,13 +91,13 @@ test("filtro por tipo esconde os eventos daquele tipo", () => {
 });
 
 test("evento expande para mostrar o JSON de detalhes", () => {
-  renderWithProviders(<Monitor />, "/monitor");
+  renderWithProviders(<Monitor />, "/monitor?ver=detalhes");
   fireEvent.click(within(eventRows()[2]).getByRole("button"));
   expect(within(eventRows()[2]).getByText(/"detail": "horário inválido"/)).toBeInTheDocument();
 });
 
 test("selecionar uma execução carrega os eventos dela", async () => {
-  renderWithProviders(<Monitor />, "/monitor");
+  renderWithProviders(<Monitor />, "/monitor?ver=detalhes");
   fireEvent.click(await screen.findByRole("button", { name: "Ver execução bbbbbbbb" }));
   await waitFor(() => expect(api.getRun).toHaveBeenCalledWith(OLD));
   await waitFor(() => expect(eventRows()).toHaveLength(2));
@@ -110,7 +110,7 @@ test("selecionar uma execução carrega os eventos dela", async () => {
 });
 
 test("links de relatório apontam para /api/runs/{id}/report.md", async () => {
-  renderWithProviders(<Monitor />, "/monitor");
+  renderWithProviders(<Monitor />, "/monitor?ver=detalhes");
   const header = screen.getByRole("link", { name: "Baixar relatório" });
   expect(header).toHaveAttribute("href", `/api/runs/${LIVE}/report.md`);
   const perRun = await screen.findByRole("link", { name: "Baixar relatório da execução bbbbbbbb" });
@@ -119,7 +119,7 @@ test("links de relatório apontam para /api/runs/{id}/report.md", async () => {
 });
 
 test("resumo do turno mostra estado, passos e erros", () => {
-  renderWithProviders(<Monitor />, "/monitor");
+  renderWithProviders(<Monitor />, "/monitor?ver=detalhes");
   const timeline = screen.getByRole("region", { name: "Linha do tempo" });
   expect(within(timeline).getByText("Concluído")).toBeInTheDocument();
   expect(within(timeline).getByText("40 caracteres")).toBeInTheDocument();
@@ -166,7 +166,7 @@ test("memória indisponível mostra aviso em vez do gráfico", async () => {
 });
 
 test("o link de relatório do cabeçalho segue a execução selecionada", async () => {
-  renderWithProviders(<Monitor />, "/monitor");
+  renderWithProviders(<Monitor />, "/monitor?ver=detalhes");
   fireEvent.click(await screen.findByRole("button", { name: "Ver execução bbbbbbbb" }));
   await waitFor(() => expect(api.getRun).toHaveBeenCalledWith(OLD));
   expect(screen.getByRole("link", { name: "Baixar relatório" })).toHaveAttribute("href", `/api/runs/${OLD}/report.md`);

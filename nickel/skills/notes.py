@@ -100,10 +100,15 @@ def register(registry: ToolRegistry) -> None:
         ctx.question_searched = True
         found = await library.explore_notes(args["query"], question=question, limit=limit, folder=args.get("folder"))
         hits = found.hits
+        audit = ctx.services.audit
+        counts = library.index.counts("note")
+        audit.record("notes", "search", "compared", {"query": args["query"], "notes": counts["documents"], "chunks": counts["chunks"], "near": found.near})
         if not hits:
             return ToolResult(True, f"Nenhuma nota sobre '{args['query']}'.", {"results": []})
         results = []
+        delivered: dict[str, bool] = {}
         for item in await library.passages(hits, args["query"]):
+            delivered[item.ref] = delivered.get(item.ref, False) or item.whole
             entry = {"note": item.ref.removesuffix(".md"), "section": item.section or None, "text": item.text}
             if item.whole:
                 entry["section"] = "nota inteira"
@@ -111,6 +116,10 @@ def register(registry: ToolRegistry) -> None:
                     entry["text"] = "(já enviada acima)"
                 ctx.notes_sent.add(item.ref)
             results.append({key: value for key, value in entry.items() if value})
+        audit.record(
+            "notes", "search", "found",
+            {"hits": [{"ref": ref, "whole": whole} for ref, whole in delivered.items()], "linked": [item.ref for item in found.linked]},
+        )
         titles = ", ".join(dict.fromkeys(hit.title for hit in hits))
         data: dict[str, Any] = {"results": results}
         if found.linked:
@@ -139,6 +148,7 @@ def register(registry: ToolRegistry) -> None:
             hint = f" Existem: {'; '.join(option.removesuffix('.md') for option in options)}." if options else " Procure com notes_search."
             return ToolResult.fail(f"Não achei uma nota única para '{args['note']}'.{hint}")
         page = await library.read_note(ref, args.get("part") or 1)
+        ctx.services.audit.record("notes", "read", "read", {"ref": ref, "part": page.part, "parts": page.parts})
         where = f" (parte {page.part} de {page.parts})" if page.parts > 1 else ""
         data = {"text": page.text, "part": page.part, "parts": page.parts}
         return ToolResult(True, f"Nota lida: {ref.removesuffix('.md')}{where}.", data, max_chars=len(page.text) * 2 + 500)
@@ -170,10 +180,12 @@ def register(registry: ToolRegistry) -> None:
             refs.append(ref)
         if len(refs) == 2:
             trail = await library.note_path(*refs)
+            ctx.services.audit.record("notes", "links", "linked", {"ref": refs[0], "refs": [item.ref for item in trail]})
             if not trail:
                 return ToolResult(True, f"Nenhum caminho de links entre {_title(refs[0])} e {_title(refs[1])}.", {"path": []})
             return ToolResult(True, " → ".join(_title(item.ref) for item in trail) + ".", {"path": [_line(item) for item in trail]})
         linked, total = await library.note_links(refs[0])
+        ctx.services.audit.record("notes", "links", "linked", {"ref": refs[0], "refs": [item.ref for item in linked]})
         shown = f" Estas são as {len(linked)} mais próximas." if total > len(linked) else ""
         return ToolResult(
             True, f"{_title(refs[0])} tem {total} nota(s) ligada(s).{shown}", {"linked": [f"{item.via} {_line(item)}" for item in linked]}, max_chars=6000

@@ -20,7 +20,11 @@ vi.mock("@/lib/api", async () => {
     getWorkspaces: vi.fn(),
     getPending: vi.fn(),
     getReminders: vi.fn(),
-  getMissedReminders: vi.fn(),
+    getMissedReminders: vi.fn(),
+    getRoutines: vi.fn(),
+    getPrompts: vi.fn(),
+    getSpotify: vi.fn(),
+    controlSpotify: vi.fn(),
     confirmPending: vi.fn(),
     cancelPending: vi.fn(),
     toggleVoice: vi.fn(),
@@ -62,6 +66,10 @@ beforeEach(() => {
   vi.mocked(api.getPending).mockResolvedValue([]);
   vi.mocked(api.getMissedReminders).mockResolvedValue([]);
   vi.mocked(api.getReminders).mockResolvedValue([]);
+  vi.mocked(api.getRoutines).mockResolvedValue([]);
+  vi.mocked(api.getPrompts).mockResolvedValue([]);
+  vi.mocked(api.getSpotify).mockResolvedValue({ status: "disabled", track: null });
+  vi.mocked(api.controlSpotify).mockResolvedValue({ ok: true });
   vi.mocked(api.confirmPending).mockResolvedValue({ text: "ok" });
   vi.mocked(api.cancelPending).mockResolvedValue({ text: "ok" });
   vi.mocked(api.toggleVoice).mockResolvedValue(undefined as never);
@@ -92,7 +100,7 @@ test("o campo pílula leva à Conversa com o rascunho", async () => {
 test("clicar na esfera abre a Conversa e liga o microfone", async () => {
   renderInicio();
   await waitFor(() => expect(api.getState).toHaveBeenCalled());
-  await screen.findByText("whatsapp");
+  await screen.findByText("Nada marcado para hoje.");
   fireEvent.click(screen.getByRole("button", { name: "Falar com o NICKEL" }));
   await screen.findByTestId("destino");
   expect(api.toggleVoice).toHaveBeenCalledTimes(1);
@@ -131,20 +139,67 @@ test("cartão pendente: clique duplo em Guardar chama confirmPending uma vez", a
   await waitFor(() => expect(screen.queryByRole("button", { name: "Guardar" })).not.toBeInTheDocument());
   expect(api.confirmPending).toHaveBeenCalledTimes(1);
   expect(api.confirmPending).toHaveBeenCalledWith("p1");
-  expect(screen.getByText("Nada pendente.")).toBeInTheDocument();
+  expect(await screen.findByText("Nada marcado para hoje.")).toBeInTheDocument(); // o cartão do dia volta
 });
 
-test("sem lembretes mostra o estado vazio com link", async () => {
+test("sem nada para hoje mostra o próximo lembrete e o link para criar", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-29T14:33:00") });
+  vi.mocked(api.getReminders).mockResolvedValue([{ id: 1, text: "Prova", due_at: "2027-01-02T09:00:00" } as api.Reminder]);
   renderInicio();
-  expect(await screen.findByText("Nenhum lembrete agendado.")).toBeInTheDocument();
+  expect(await screen.findByText("Nada marcado para hoje.")).toBeInTheDocument();
+  expect(await screen.findByText(/2 de janeiro, 09:00/)).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Criar lembrete" })).toHaveAttribute("href", "/lembretes");
 });
 
-test("cartão de conectores lista os que falham", async () => {
+test("Hoje junta lembretes e rotinas do dia, em ordem, e só lista o que falta", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-29T14:33:00") }); // terça
+  vi.mocked(api.getReminders).mockResolvedValue([
+    { id: 1, text: "Beber água", due_at: "2026-12-29T15:02:00" },
+    { id: 2, text: "Só amanhã", due_at: "2026-12-30T10:00:00" },
+  ] as api.Reminder[]);
+  vi.mocked(api.getRoutines).mockResolvedValue([
+    { id: 1, title: "Agenda", time: "08:00", days: "0123456", enabled: true },
+    { id: 2, title: "Resumo do dia", time: "21:30", days: "1", enabled: true },
+    { id: 3, title: "Pausada", time: "22:00", days: "1", enabled: false },
+    { id: 4, title: "De quarta", time: "20:00", days: "2", enabled: true },
+  ] as api.Routine[]);
   renderInicio();
-  const bad = await screen.findByText("whatsapp");
-  expect(bad).toHaveClass("text-destructive-foreground");
-  expect(screen.getByRole("link", { name: "Resolver conexões" })).toHaveAttribute("href", "/conectores");
+  const day = await screen.findByRole("img", { name: /Linha do dia: rotina às 08:00, lembrete às 15:02, rotina às 21:30/ });
+  const card = day.closest("section")!;
+  expect(card).toHaveTextContent("1 lembrete · 2 rotinas");
+  expect([...card.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["15:02Beber águaem 29 min", "21:30Resumo do diarotina"]);
+});
+
+test("o cartão do Spotify mostra a faixa e controla o player", async () => {
+  vi.mocked(api.getSpotify).mockResolvedValue({
+    status: "ready",
+    track: { name: "Maré baixa", artists: "Os Faróis", image: null, is_playing: true, progress_ms: 74_000, duration_ms: 202_000, device: "PC" },
+  });
+  renderInicio();
+  expect(await screen.findByText("Maré baixa")).toBeInTheDocument();
+  expect(screen.getByText("Spotify · PC")).toBeInTheDocument();
+  expect(screen.getByText("1:14")).toBeInTheDocument();
+  expect(screen.getByText("3:22")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Pausar" }));
+  await waitFor(() => expect(api.controlSpotify).toHaveBeenCalledWith("pause"));
+});
+
+test("Spotify: sem conexão oferece conectar; sem configuração some", async () => {
+  vi.mocked(api.getSpotify).mockResolvedValue({ status: "needs_connection", connect_url: "/auth/spotify/start", track: null });
+  const { unmount } = renderInicio();
+  expect(await screen.findByRole("link", { name: "Conectar Spotify" })).toHaveAttribute("href", "/auth/spotify/start");
+  unmount();
+  vi.mocked(api.getSpotify).mockResolvedValue({ status: "needs_configuration", track: null });
+  renderInicio();
+  await screen.findByText("Nada marcado para hoje.");
+  expect(screen.queryByRole("region", { name: "Spotify" })).toBeNull();
+});
+
+test("um prompt salvo leva à Conversa sem enviar", async () => {
+  vi.mocked(api.getPrompts).mockResolvedValue([{ id: 1, title: "Plano de estudo", text: "Monte um plano para " }]);
+  renderInicio();
+  fireEvent.click(await screen.findByRole("button", { name: "Plano de estudo" }));
+  expect((await screen.findByTestId("destino")).textContent).toBe('/conversa{"prompt":"Monte um plano para "}');
 });
 
 test("continuar conversa mostra a última mensagem do usuário", async () => {

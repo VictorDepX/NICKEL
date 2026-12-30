@@ -36,7 +36,7 @@ def test_index_references_only_local_assets(client):
     assert not re.search(r"(src|href)=\"https?://", html)
 
 
-def test_sphere_gif_is_served(client):
-    response = client.get("/static/esfera.gif")
+def test_icon_is_served(client):
+    response = client.get("/static/icone-192.png")
     assert response.status_code == 200
-    assert response.headers["content-type"] == "image/gif"
+    assert response.headers["content-type"] == "image/png"

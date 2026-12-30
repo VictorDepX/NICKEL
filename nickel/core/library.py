@@ -44,6 +44,7 @@ WHOLE_NOTE_CHARS = 1600  # até aqui a nota achada vai inteira: as notas são cu
 WINDOW_CHARS = 1100  # nas longas, o trecho achado e as seções seguintes
 PASSAGES_CHARS = 6500  # soma de uma busca; depois disso, só a janela em volta das palavras
 QUESTION_CHARS = 400  # mensagem maior que isto (texto colado) não entra na busca
+NEAR_SHOWN = 48  # notas que o Monitor acende ao comparar com a pergunta
 PART_TOKENS = 2000  # tamanho de uma parte de `notes_read` e `file_read`
 
 # Memória por relevância. O e5 dá similaridade alta para tudo, então o corte desconta duas coisas: o quanto
@@ -90,10 +91,11 @@ class Linked:
 
 @dataclass(frozen=True)
 class Found:
-    """Resultado de uma busca nas notas: os trechos e as notas ligadas a eles."""
+    """Resultado de uma busca nas notas: os trechos, as notas ligadas a eles e as mais próximas da pergunta."""
 
     hits: list[Hit]
     linked: list[Linked]
+    near: list[tuple[str, int]]  # [nota, 0 a 100], só com o modelo de busca
 
 
 def paginate(text: str, part: int, tokens: int = PART_TOKENS) -> Page:
@@ -306,7 +308,32 @@ class Library:
         accept = (lambda ref: normalize(ref).startswith(prefix)) if prefix else None
         vector = await self._query_vector(query)
         hits = await asyncio.to_thread(self.index.search, "note", query, vector=vector, limit=limit, accept=accept)
-        return Found(hits, await asyncio.to_thread(self._linked_to, hits, vector, accept) if hits else [])
+        linked = await asyncio.to_thread(self._linked_to, hits, vector, accept) if hits else []
+        return Found(hits, linked, await asyncio.to_thread(self._near, vector, accept))
+
+    def _near(self, vector: Any, accept: Callable[[str], bool] | None) -> list[tuple[str, int]]:
+        """As notas mais próximas da pergunta, de 0 (a mais distante do vault) a 100 (a mais próxima)."""
+        if vector is None:
+            return []
+        scores = {ref: score for ref, score in self.index.closeness("note", vector).items() if accept is None or accept(ref)}
+        if not scores:
+            return []
+        low, high = min(scores.values()), max(scores.values())
+        top = sorted(scores, key=lambda ref: (-scores[ref], ref))[:NEAR_SHOWN]
+        return [(ref, round(100 * (scores[ref] - low) / (high - low)) if high > low else 100) for ref in top]
+
+    def map(self) -> dict[str, Any]:
+        """Todas as notas da busca e as ligações entre elas (por posição na lista), para o desenho do Monitor."""
+        sizes = self.index.sizes("note")
+        refs = sorted(sizes)
+        place = {ref: position for position, ref in enumerate(refs)}
+        links = self.graph.links if self.graph is not None else {}
+        pairs = {
+            tuple(sorted((place[ref], place[target])))
+            for ref, targets in links.items() if ref in place
+            for target in targets if target in place
+        }
+        return {"notes": [{"ref": ref, "chunks": sizes[ref]} for ref in refs], "links": sorted(pairs)}
 
     async def passages(self, hits: list[Hit], query: str) -> list[Passage]:
         return await asyncio.to_thread(self._passages, hits, query)

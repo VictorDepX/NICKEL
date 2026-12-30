@@ -109,6 +109,53 @@ def test_spotify_refreshes_expired_token(settings, services):
     assert services.tokens.get(TOKEN_NAME)["refresh_token"] == "ref"
 
 
+def test_spotify_player_picks_a_medium_cover(settings, services):
+    item = {
+        "name": "Maré baixa", "duration_ms": 202000, "artists": [{"name": "Os Faróis"}],
+        "album": {"images": [{"url": "640", "width": 640}, {"url": "300", "width": 300}, {"url": "64", "width": 64}]},
+    }
+    body = {"item": item, "is_playing": True, "progress_ms": 74000, "device": {"name": "PC"}}
+    client = _spotify(settings, services, lambda r: httpx.Response(200, json=body))
+    assert run(client.player()) == {
+        "name": "Maré baixa", "artists": "Os Faróis", "image": "300", "is_playing": True,
+        "progress_ms": 74000, "duration_ms": 202000, "device": "PC",
+    }
+
+
+def test_spotify_player_empty_and_podcast(settings, services):
+    client = _spotify(settings, services, lambda r: httpx.Response(204))
+    assert run(client.player()) is None
+    episode = {"name": "Episódio 3", "show": {"name": "Meu podcast"}, "images": [{"url": "capa", "width": 64}]}
+    client = _spotify(settings, services, lambda r: httpx.Response(200, json={"item": episode}))
+    track = run(client.player())
+    assert (track["artists"], track["image"], track["is_playing"], track["device"]) == ("Meu podcast", "capa", False, "")
+
+
+def test_spotify_card_routes(settings, services):
+    from fastapi.testclient import TestClient
+
+    from nickel.app import create_app
+
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(204)
+        return httpx.Response(429, json={"error": {"message": "calma"}})
+
+    services.spotify = None
+    with TestClient(create_app(settings, services, background=False)) as client:
+        assert client.get("/api/spotify").json() == {"status": "disabled", "track": None}
+        assert client.post("/api/spotify/next").status_code == 409
+        services.spotify = _spotify(settings, services, handler)
+        body = client.get("/api/spotify").json()
+        assert body["status"] == "ready" and body["track"] is None and "Limite" in body["error"]
+        assert client.post("/api/spotify/next").json() == {"ok": True}
+        assert calls[-1] == ("POST", "/v1/me/player/next")
+        assert client.post("/api/spotify/aclose").status_code == 422
+
+
 # ---------------------------------------------------------------- Música
 class FakeSpotify:
     def __init__(self, ready=True, results=None):

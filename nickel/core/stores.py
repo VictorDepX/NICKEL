@@ -408,6 +408,16 @@ class AuditLog:
     def run(self, run_id: str) -> list[dict[str, Any]]:
         return _decode(self.db.query("SELECT * FROM audit WHERE run_id = ? ORDER BY id ASC", (run_id,)))
 
+    def readings(self, limit: int = 8) -> list[dict[str, Any]]:
+        """Últimas execuções que leram notas, com o que foi perguntado."""
+        return self.db.query(
+            "SELECT n.run_id AS run_id, MIN(n.at) AS at,"
+            " COALESCE((SELECT json_extract(t.detail, '$.text') FROM audit t WHERE t.run_id = n.run_id AND t.kind = 'turn'"
+            "  AND t.status = 'start' ORDER BY t.id LIMIT 1), '') AS text"
+            " FROM audit n WHERE n.kind = 'notes' AND n.run_id IS NOT NULL GROUP BY n.run_id ORDER BY MAX(n.id) DESC LIMIT ?",
+            (limit,),
+        )
+
     def runs(self, limit: int = 30) -> list[dict[str, Any]]:
         return self.db.query(
             "SELECT a.run_id AS run_id, MIN(a.at) AS started_at, COUNT(*) AS events,"

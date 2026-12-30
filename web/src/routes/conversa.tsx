@@ -160,7 +160,11 @@ function Chat({ chat }: { chat: string | null }) {
   });
   const preferences = useQuery({ queryKey: PREFERENCES_KEY, queryFn: getPreferences });
 
-  const [text, setText] = useState("");
+  // Prompt escolhido no Início: entra no campo para ser completado, sem enviar.
+  const [text, setText] = useState(() => {
+    const prompt = (location.state as { prompt?: unknown } | null)?.prompt;
+    return typeof prompt === "string" ? prompt : "";
+  });
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
   const [live, setLive] = useState<string | null>(null); // texto da resposta que está sendo escrita

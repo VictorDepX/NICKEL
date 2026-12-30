@@ -3,13 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import { BrainIcon, SendHorizontalIcon } from "lucide-react";
 import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
+import { CARD, CARD_LINK, CARD_TITLE, errorText, hhmm } from "@/components/inicio/shared";
+import { SpotifyCard } from "@/components/inicio/spotify-card";
+import { TodayCard } from "@/components/inicio/today-card";
 import { Orb } from "@/components/orb";
 import { Toggle } from "@/components/ui/toggle";
 import { useAppState } from "@/hooks/use-app-state";
 import { useEvents } from "@/hooks/use-events";
 import { useResolvePending } from "@/hooks/use-resolve-pending";
-import { nextReminder, useMissedReminders, usePending, useReminders, useWorkspaces } from "@/hooks/use-shell-data";
-import { getMessages, toggleVoice, type PendingAction } from "@/lib/api";
+import { PROMPTS_KEY, usePending, useWorkspaces } from "@/hooks/use-shell-data";
+import { getMessages, getPrompts, toggleVoice, type PendingAction } from "@/lib/api";
 import { chatStatus } from "@/lib/monitor-core";
 import { MESSAGES_KEY, readThink, writeThink } from "@/lib/conversa-prefs";
 import { AWAY } from "@/lib/device";
@@ -31,9 +34,6 @@ export function longDate(date: Date): string {
   return `${weekday}, ${rest}`.toLowerCase();
 }
 
-const hhmm = (value: Date | string) =>
-  new Date(value).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-
 /** Relógio que se atualiza sozinho (a cada 15 s; o minuto vira com atraso curto). */
 function useClock(): Date {
   const [now, setNow] = useState(() => new Date());
@@ -42,54 +42,6 @@ function useClock(): Date {
     return () => clearInterval(timer);
   }, []);
   return now;
-}
-
-function untilText(dueAt: string, now: Date): string | null {
-  const minutes = Math.round((Date.parse(dueAt) - now.getTime()) / 60_000);
-  if (Number.isNaN(minutes) || minutes < 0) return null;
-  if (minutes < 60) return `em ${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  return `em ${hours} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
-}
-
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-const CARD = "flex min-h-[132px] flex-col gap-2 rounded-xl border border-border-soft bg-card p-4";
-const CARD_TITLE = "text-xs font-medium text-muted-foreground";
-const CARD_LINK =
-  "inline-flex min-h-11 items-center rounded-md text-[12.5px] text-ring underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring md:min-h-6";
-
-function ReminderCard({ now }: { now: Date }) {
-  const { data } = useReminders();
-  const { data: missed } = useMissedReminders();
-  const next = nextReminder(data);
-  const until = next ? untilText(next.due_at, now) : null;
-  return (
-    <section className={CARD} aria-label="Próximo lembrete">
-      <h2 className={CARD_TITLE}>Próximo lembrete</h2>
-      {next ? (
-        <>
-          <p className="font-mono text-[28px] leading-none font-semibold tracking-tight">{hhmm(next.due_at)}</p>
-          <p className="line-clamp-2 text-sm text-foreground">
-            {next.text}
-            {until ? <span className="text-subtle-foreground"> · {until}</span> : null}
-          </p>
-        </>
-      ) : (
-        <>
-          <p className="text-sm text-muted-foreground">Nenhum lembrete agendado.</p>
-          <Link to="/lembretes" className={cn(CARD_LINK, "mt-auto")}>
-            Criar lembrete
-          </Link>
-        </>
-      )}
-      {missed?.length ? (
-        <Link to="/lembretes" className={cn(CARD_LINK, "text-warning-foreground", next && "mt-auto")}>
-          {missed.length === 1 ? "1 lembrete perdido" : `${missed.length} lembretes perdidos`}
-        </Link>
-      ) : null}
-    </section>
-  );
 }
 
 /** "ctrl+alt+n" → "Ctrl+Alt+N". */
@@ -104,17 +56,8 @@ export function pendingLabels(tool: string): { confirm: string; cancel: string }
   return tool === "memory_save" ? { confirm: "Guardar", cancel: "Recusar" } : { confirm: "Sim", cancel: "Não" };
 }
 
-function PendingCard({ action }: { action: PendingAction | undefined }) {
+function PendingCard({ action }: { action: PendingAction }) {
   const { resolve, busy } = useResolvePending();
-
-  if (!action) {
-    return (
-      <section className={CARD} aria-label="Aguardando você">
-        <h2 className={CARD_TITLE}>Aguardando você</h2>
-        <p className="text-sm text-muted-foreground">Nada pendente.</p>
-      </section>
-    );
-  }
 
   const labels = pendingLabels(action.tool);
   const decide = (decision: "confirm" | "cancel") =>
@@ -152,30 +95,6 @@ function PendingCard({ action }: { action: PendingAction | undefined }) {
   );
 }
 
-function ConnectorsCard() {
-  const { data } = useAppState();
-  const items = data?.connectors ?? [];
-  const names = (level: string) => items.filter((c) => c.level === level).map((c) => c.name);
-  const ok = names("ok");
-  const warn = names("warn");
-  const bad = names("bad");
-  const problems = bad.length + warn.length > 0;
-  return (
-    <section className={CARD} aria-label="Conectores">
-      <h2 className={CARD_TITLE}>Conectores</h2>
-      <div className="space-y-1 text-[13px]">
-        {ok.length ? <p className="text-muted-foreground">{ok.join(", ")}</p> : null}
-        {warn.length ? <p className="text-warning-foreground">{warn.join(", ")}</p> : null}
-        {bad.length ? <p className="text-destructive-foreground">{bad.join(", ")}</p> : null}
-        {!items.length ? <p className="text-muted-foreground">Sem dados ainda.</p> : null}
-      </div>
-      <Link to="/conectores" className={cn(CARD_LINK, "mt-auto")}>
-        {problems ? "Resolver conexões" : "Ver conectores"}
-      </Link>
-    </section>
-  );
-}
-
 function ContinueCard() {
   const { data: appState } = useAppState();
   const { data: workspaces } = useWorkspaces();
@@ -205,6 +124,30 @@ function ContinueCard() {
         </>
       )}
     </section>
+  );
+}
+
+const PROMPTS_SHOWN = 4;
+
+/** Os primeiros prompts salvos: abrem a Conversa com o texto no campo, para completar antes de enviar. */
+function PromptShortcuts() {
+  const navigate = useNavigate();
+  const { data } = useQuery({ queryKey: PROMPTS_KEY, queryFn: getPrompts });
+  if (!data?.length) return null;
+  return (
+    <div role="group" aria-label="Seus prompts" className="flex flex-wrap justify-center gap-2">
+      {data.slice(0, PROMPTS_SHOWN).map((prompt) => (
+        <button
+          key={prompt.id}
+          type="button"
+          title={prompt.text}
+          onClick={() => navigate("/conversa", { state: { prompt: prompt.text } })}
+          className="min-h-11 max-w-60 truncate rounded-full border border-input px-4 text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {prompt.title}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -254,7 +197,7 @@ export default function Inicio() {
             onClick={talk}
             className="rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
           >
-            <Orb size={250} phase={status.phase} />
+            <Orb size={230} phase={status.phase} />
           </button>
           <h1 className="text-[38px] leading-tight font-semibold tracking-[-0.025em]">{greeting(now)}</h1>
           <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -307,12 +250,12 @@ export default function Inicio() {
               <SendHorizontalIcon className="size-5" aria-hidden="true" />
             </button>
           </form>
+          <PromptShortcuts />
         </div>
 
-        <div className="mt-auto grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <ReminderCard now={now} />
-          <PendingCard action={pending?.[0]} />
-          <ConnectorsCard />
+        <div className="mt-auto grid grid-cols-[repeat(auto-fit,minmax(min(260px,100%),1fr))] gap-3">
+          <SpotifyCard />
+          {pending?.[0] ? <PendingCard action={pending[0]} /> : <TodayCard now={now} />}
           <ContinueCard />
         </div>
       </div>

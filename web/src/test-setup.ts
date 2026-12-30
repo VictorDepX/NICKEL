@@ -28,3 +28,6 @@ if (!("ResizeObserver" in window)) {
 
 // O jsdom não implementa rolagem; o cmdk chama ao marcar um item.
 Element.prototype.scrollIntoView ??= () => undefined;
+
+// O jsdom não desenha: sem isto, cada <canvas> imprime um aviso de "não implementado".
+HTMLCanvasElement.prototype.getContext = () => null;

@@ -357,6 +357,40 @@ export const updateRoutine = (id: number, body: Partial<RoutineDraft & { enabled
 export const deleteRoutine = (id: number) => request<{ deleted: boolean }>(`/api/routines/${id}`, "DELETE");
 export const runRoutine = (id: number) => request<{ accepted: boolean }>(`/api/routines/${id}/run`, "POST");
 
+/** Notas da busca e as ligações entre elas (pares de posições em `notes`). */
+export interface NotesMap {
+  notes: { ref: string; chunks: number }[];
+  links: [number, number][];
+}
+export interface NotesReading {
+  run_id: string;
+  at: string;
+  /** Pergunta que levou à leitura; vazia quando veio de fora do chat (MCP). */
+  text: string;
+}
+export const getNotesMap = () => request<NotesMap>("/api/notes/map");
+export const getReadings = (limit = 8) => request<NotesReading[]>(`/api/notes/readings?limit=${limit}`);
+
+export interface SpotifyTrack {
+  name: string;
+  artists: string;
+  image: string | null;
+  is_playing: boolean;
+  progress_ms: number;
+  duration_ms: number;
+  device: string;
+}
+export interface SpotifyPlayer {
+  /** "ready", "needs_connection", "needs_configuration" ou "disabled". */
+  status: string;
+  connect_url?: string;
+  track: SpotifyTrack | null;
+  error?: string;
+}
+export type SpotifyAction = "play" | "pause" | "next" | "previous";
+export const getSpotify = () => request<SpotifyPlayer>("/api/spotify");
+export const controlSpotify = (action: SpotifyAction) => request<{ ok: boolean }>(`/api/spotify/${action}`, "POST");
+
 export const getWorkspaces = () => request<WorkspacesResponse>("/api/workspaces");
 
 export const activateWorkspace = (id: string) =>

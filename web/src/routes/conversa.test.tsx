@@ -89,6 +89,12 @@ const typeAndSend = (text: string) => {
   fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
 };
 
+test("um prompt vindo do Início entra no campo sem enviar", async () => {
+  renderWithProviders(<Conversa />, { pathname: "/conversa", state: { prompt: "Monte um plano para " } });
+  expect(await screen.findByDisplayValue("Monte um plano para")).toBeInTheDocument();
+  expect(api.sendChat).not.toHaveBeenCalled();
+});
+
 test("envio chama sendChat com o 'Pensar' do toggle e mostra a mensagem na hora", async () => {
   renderWithProviders(<Conversa />, "/conversa");
   await screen.findByText(/Geral/);
