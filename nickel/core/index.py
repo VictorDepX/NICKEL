@@ -293,6 +293,31 @@ class SearchIndex:
             ).fetchall()
         return {row["ref"]: np.frombuffer(row["vector"], dtype=np.float32) for row in rows}
 
+    def closeness(self, source: str, vector: Any) -> dict[str, float]:
+        """Proximidade de cada documento com a pergunta: a do melhor trecho dele."""
+        ids, matrix = self._vectors(source)
+        if not ids:
+            return {}
+        with self._lock:
+            refs = {row["id"]: row["ref"] for row in self._conn.execute("SELECT id, ref FROM chunks WHERE source = ?", (source,))}
+        best: dict[str, float] = {}
+        for chunk_id, score in zip(ids, matrix @ vector):
+            ref = refs.get(chunk_id)
+            if ref is not None and score > best.get(ref, -1.0):
+                best[ref] = float(score)
+        return best
+
+    def format_changed(self, source: str, version: str) -> bool:
+        """True uma vez quando o jeito de preparar o texto da fonte muda: os documentos precisam ser regravados."""
+        key = f"format:{source}"
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            if row and row[0] == version:
+                return False
+            self._conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, version))
+            self._conn.execute("UPDATE documents SET mtime_ns = -1 WHERE source = ?", (source,))
+        return True
+
     # ---------------------------------------------------------------- leitura
     def documents(self, source: str) -> dict[str, tuple[int, int]]:
         with self._lock:

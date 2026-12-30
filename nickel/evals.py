@@ -176,6 +176,12 @@ _NOTES = {
     "Projetos/Horta.md": "# Horta\n\nCanteiro de 2 x 1 m com manjericão, tomate e pimenta. Regar cedo.",
     "Casa/Conserto.md": "# Conserto\n\nO chuveiro pinga: trocar a carrapeta, peça de meia polegada.",
 }
+_LINKED_NOTES = {
+    "RPG/Bartira Moura.md": "# Bartira Moura\n\nContrabandista presa há quatro anos na ilha. Tem uma filha, [[Iolanda]], que não vê desde então.",
+    "RPG/Iolanda.md": "# Iolanda\n\nDezenove anos, cabelo preso num lenço. Trabalha à noite no curtume do porto e acha que foi abandonada.",
+    "RPG/Capitão Ruas.md": "# Capitão Ruas\n\nComanda a guarda da ilha e joga dados depois das 19h.",
+    "Projetos/Horta.md": _NOTES["Projetos/Horta.md"],
+}
 _MANY_MEMORIES = {f"assunto {n}": f"anotação de teste número {n}, sem relação com música, trabalho ou casa, só para ocupar espaço" for n in range(1, 40)}
 
 SCENARIOS: tuple[Scenario, ...] = (
@@ -247,6 +253,12 @@ SCENARIOS: tuple[Scenario, ...] = (
         vault=_NOTES,
     ),
     Scenario(
+        "notas: resposta numa nota ligada",
+        ("Na minha campanha, onde trabalha a filha da contrabandista presa?",),
+        {"procura": lambda w: "notes_search" in w.tools(), "acerta": _says("curtume")},
+        vault=_LINKED_NOTES,
+    ),
+    Scenario(
         "arquivo: resposta no texto",
         ("Quanto pago de multa se eu atrasar?",),
         {"acerta": _says(r"2\s*%"), "cita a cláusula": _says("cláusula 3|da multa")},
@@ -293,6 +305,7 @@ SCENARIOS: tuple[Scenario, ...] = (
 # ---------------------------------------------------------------- execução
 def _world(settings: Settings, root: Path, live: Services, scenario: Scenario) -> World:
     from nickel.core.files import FileStore
+    from nickel.core.graph import KnowledgeGraph, installed
     from nickel.core.library import Library
     from nickel.core.outbound import Outbound
     from nickel.integrations.obsidian import ObsidianVault
@@ -311,7 +324,8 @@ def _world(settings: Settings, root: Path, live: Services, scenario: Scenario) -
     services.llama = live.llama  # o modelo é o de verdade
     services.obsidian = ObsidianVault(vault, isolated.obsidian_notes_dir)
     # O modelo de busca é o de verdade; o índice, não.
-    services.library = Library(isolated, services.obsidian, services.audit, embedder=live.library and live.library.embedder)
+    graph = KnowledgeGraph(root / "data" / "grafo") if isolated.notes_graph and installed() else None
+    services.library = Library(isolated, services.obsidian, services.audit, embedder=live.library and live.library.embedder, graph=graph)
     services.files = FileStore(isolated, services.db, services.library)
     for key, value in scenario.memories.items():
         services.memory.save(key, value)
@@ -326,6 +340,8 @@ async def run_scenario(scenario: Scenario, settings: Settings, live: Services) -
     with tempfile.TemporaryDirectory(prefix="nickel-eval-", ignore_cleanup_errors=True) as directory:
         world = _world(settings, Path(directory), live, scenario)
         agent = Agent(world.services, build_registry())
+        await world.services.library.sync_notes()
+        await world.services.library.update_graph()
         started = time.perf_counter()
         for index, text in enumerate(scenario.turns):
             images = list(scenario.images) if index == 0 else []

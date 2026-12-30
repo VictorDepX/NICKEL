@@ -2,7 +2,7 @@
 
 As palavras entram no índice na hora; os vetores são calculados em segundo plano, quando o agente
 está livre, porque o modelo de linguagem também usa a CPU. Sem o modelo de embeddings, tudo
-continua funcionando só com palavras.
+continua funcionando só com palavras. O grafo (`core/graph.py`) acrescenta as notas ligadas às encontradas.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nickel.core import graph as knowledge
+from nickel.core.graph import KnowledgeGraph
 from nickel.core.index import Chunk, Hit, SearchIndex, keywords, passage, split_chunks
 from nickel.core.tokens import estimate_tokens
 from nickel.core.workspaces import normalize, parse_frontmatter
@@ -37,6 +39,7 @@ MIN_FREE_RAM = 1.5 * 1024**3  # abaixo disto a indexação espera: o Gemma ocupa
 NOTE_MAX_BYTES = 5 * 1024 * 1024
 EMBED_BATCH = 16
 SNIPPET_CHARS = 500
+NOTE_FORMAT = "2"  # sobe quando `note_body` muda, para o índice regravar as notas
 PART_TOKENS = 2000  # tamanho de uma parte de `notes_read` e `file_read`
 
 # Memória por relevância. O e5 dá similaridade alta para tudo, então o corte desconta duas coisas: o quanto
@@ -60,6 +63,23 @@ class Page:
     text: str
     part: int
     parts: int
+
+
+@dataclass(frozen=True)
+class Linked:
+    """Nota ligada a outra, com uma linha sobre ela."""
+
+    ref: str
+    about: str
+    via: str = ""
+
+
+@dataclass(frozen=True)
+class Found:
+    """Resultado de uma busca nas notas: os trechos e as notas ligadas a eles."""
+
+    hits: list[Hit]
+    linked: list[Linked]
 
 
 def paginate(text: str, part: int, tokens: int = PART_TOKENS) -> Page:
@@ -110,14 +130,17 @@ class Library:
         *,
         embedder: "Embedder | None" = None,
         index: SearchIndex | None = None,
+        graph: KnowledgeGraph | None = None,
     ) -> None:
         self.settings = settings
         self.vault = vault
         self.audit = audit
         self.embedder = embedder
         self.index = index or SearchIndex(settings.data_dir / "index.db")
+        self.graph = graph
         if embedder is not None:
             self.index.use_model(embedder.model_id)
+        self.index.format_changed("note", NOTE_FORMAT)
         self.busy: Callable[[], bool] = lambda: False  # o app liga ao agente: não disputar a CPU durante um turno
         self._scanned_at: float | None = None
         self._scan_lock = asyncio.Lock()
@@ -126,6 +149,7 @@ class Library:
         self._downloading = False
         self._anchors: Any = None
         self._error = ""
+        self._graph_failed = ""
 
     @classmethod
     def from_settings(cls, settings: "Settings", vault: "ObsidianVault | None", audit: "AuditLog") -> "Library":
@@ -134,7 +158,8 @@ class Library:
         embedder = None
         if settings.semantic_search and not Embedder.missing_packages():
             embedder = Embedder(settings.data_dir / "models" / "e5-small")
-        return cls(settings, vault, audit, embedder=embedder)
+        graph = KnowledgeGraph(settings.data_dir / "grafo") if settings.notes_graph and knowledge.installed() else None
+        return cls(settings, vault, audit, embedder=embedder, graph=graph)
 
     # ---------------------------------------------------------------- estado
     @property
@@ -153,7 +178,11 @@ class Library:
             state = "words"
         else:
             state = "indexing" if counts["pending"] else "ready"
-        return {"state": state, "notes": counts["documents"], "chunks": counts["chunks"], "pending": counts["pending"], "error": self._error}
+        links = self.graph.counts()["links"] if self.graph is not None else 0
+        return {
+            "state": state, "notes": counts["documents"], "chunks": counts["chunks"], "pending": counts["pending"],
+            "links": links, "error": self._error,
+        }
 
     # ---------------------------------------------------------------- vault → índice
     def _excluded(self, ref: str) -> bool:
@@ -248,11 +277,47 @@ class Library:
         self.audit.record("index", "embeddings", "error", {"detail": self._error[:300]})
 
     async def search_notes(self, query: str, *, limit: int = 5, folder: str | None = None) -> list[Hit]:
+        return (await self.explore_notes(query, limit=limit, folder=folder)).hits
+
+    async def explore_notes(self, query: str, *, limit: int = 5, folder: str | None = None) -> Found:
+        """Busca e, em volta do que achou, as notas ligadas: perguntas sobre duas coisas costumam ter a outra metade ali."""
         await self.sync_notes(max_age=RESCAN_SECONDS)
         prefix = normalize(folder.replace("\\", "/").strip("/")) + "/" if folder else None
         accept = (lambda ref: normalize(ref).startswith(prefix)) if prefix else None
         vector = await self._query_vector(query)
-        return await asyncio.to_thread(self.index.search, "note", query, vector=vector, limit=limit, accept=accept)
+        hits = await asyncio.to_thread(self.index.search, "note", query, vector=vector, limit=limit, accept=accept)
+        return Found(hits, await asyncio.to_thread(self._linked_to, hits, vector, accept) if hits else [])
+
+    def _linked_to(self, hits: list[Hit], vector: Any, accept: Callable[[str], bool] | None) -> list[Linked]:
+        if self.graph is None or not self.graph.ready:
+            return []
+        known = self.index.documents("note")  # o grafo vê o vault inteiro; a busca, só o que não foi excluído
+        near = self.graph.neighbors(
+            [hit.ref for hit in hits],
+            closeness=self.index.closeness("note", vector) if vector is not None else None,
+            accept=lambda ref: ref in known and (accept is None or accept(ref)),
+        )
+        return [self._linked(item.ref, item.via) for item in near]
+
+    def _linked(self, ref: str, via: str = "") -> Linked:
+        chunks = self.index.chunks("note", ref)
+        return Linked(ref, self.graph.about(ref, chunks[0].text if chunks else ""), via)
+
+    async def note_links(self, ref: str, *, limit: int = 20) -> tuple[list[Linked], int]:
+        """(notas ligadas a esta, nos dois sentidos; quantas existem ao todo)."""
+        return await asyncio.to_thread(self._note_links, ref, limit)
+
+    def _note_links(self, ref: str, limit: int) -> tuple[list[Linked], int]:
+        known = self.index.documents("note")
+        total = sum(1 for other in self.graph.around.get(ref, ()) if other in known)
+        near = self.graph.neighbors([ref], accept=known.__contains__, limit=limit)
+        cited = self.graph.links.get(ref, set())
+        return [self._linked(item.ref, "cita" if item.ref in cited else "citada por") for item in near], total
+
+    async def note_path(self, start: str, end: str) -> list[Linked]:
+        known = self.index.documents("note")
+        refs = await asyncio.to_thread(self.graph.path, start, end, known.__contains__)
+        return [self._linked(ref) for ref in refs]
 
     def find_note(self, name: str) -> tuple[str | None, list[str]]:
         """(caminho, sugestões). Aceita o caminho, o título ou `[[link]]`, sem diferenciar maiúsculas e acentos."""
@@ -383,11 +448,32 @@ class Library:
                 return batch
         return []
 
+    async def update_graph(self) -> bool:
+        """Refaz o grafo se alguma nota mudou. Espera o agente terminar e haver RAM livre."""
+        if self.graph is None or not self.has_notes:
+            return False
+        stamp = self.graph.stamp_of(self.index.documents("note"))
+        if stamp == self.graph.stamp or stamp == self._graph_failed:
+            return False
+        while self.busy() or free_ram() < MIN_FREE_RAM:
+            await asyncio.sleep(1 if self.busy() else 30)
+        started = time.monotonic()
+        try:
+            await asyncio.to_thread(self.graph.build, self.vault.vault_path, stamp)
+        except Exception as exc:  # a busca segue com o grafo anterior; tenta de novo quando uma nota mudar
+            self._graph_failed = stamp
+            log.warning("Grafo das notas falhou: %s", exc)
+            self.audit.record("index", "graph", "error", {"detail": str(exc)[:300]})
+            return False
+        self.audit.record("index", "graph", "updated", self.graph.counts(), duration_ms=int((time.monotonic() - started) * 1000))
+        return True
+
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             self._wake.clear()
             try:
                 await self.sync_notes()
+                await self.update_graph()
                 if await self.ensure_model():
                     started = time.monotonic()
                     if done := await self.embed_pending():
@@ -417,13 +503,15 @@ def free_ram() -> int:
 
 
 def note_body(text: str) -> str:
-    """Nota sem o frontmatter; tags e apelidos viram a primeira linha, porque são palavras que se procuram."""
+    """Nota sem o frontmatter; tags, apelidos e resumo abrem o texto, porque são palavras que se procuram."""
     meta, body = parse_frontmatter(text)
     labels: list[str] = []
     for key in ("tags", "aliases"):
         value = meta.get(key)
         labels += value if isinstance(value, list) else [value] if value else []
-    return f"{', '.join(labels)}\n\n{body}" if labels else body
+    summary = meta.get("summary")
+    opening = [", ".join(labels), summary.strip() if isinstance(summary, str) else ""]
+    return "\n\n".join([*(part for part in opening if part), body])
 
 
-__all__ = ["Library", "Page", "note_body", "paginate", "passage", "snippet"]
+__all__ = ["Found", "Library", "Linked", "Page", "note_body", "paginate", "passage", "snippet"]

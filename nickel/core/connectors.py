@@ -49,7 +49,8 @@ def _vault_detail(index: dict[str, Any] | None) -> str:
         state = f"indexando {100 * done // max(1, index['chunks'])}%"
     else:
         state = _INDEX_STATE[index["state"]]
-    return f"{index['notes']} notas · {state}"
+    links = f" · {index['links']} ligações" if index.get("links") else ""
+    return f"{index['notes']} notas{links} · {state}"
 
 
 def build_connectors(snapshot: dict[str, Any], *, whatsapp: bool, music: bool, reminders: bool, obsidian_path: str) -> dict[str, Any]:

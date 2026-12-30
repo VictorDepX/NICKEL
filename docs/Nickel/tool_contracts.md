@@ -20,7 +20,9 @@ Legend: **read** · **write** (executes on explicit request, reports what change
 
 ## Notes (Obsidian)
 - notes_capture (write) — creates a new note in the thoughts folder; never edits existing notes
-- notes_search (read)
+- notes_search (read) — chunks plus `linked`: notes linked to the ones found
+- notes_read (read)
+- notes_links (read) — notes linked to one note, or the link path between two
 
 ## Reminders
 - reminder_create (write) — local + Google Calendar event when connected

@@ -10,7 +10,7 @@ Esta página lista os tipos (`kind`), seus estados, os campos de `detail` e o m�
 | kind | descrição | estados | campos | fonte |
 | --- | --- | --- | --- | --- |
 | `confirmation` | Ciclo de confirmação de ações sensíveis. | `requested`, `confirmed`, `cancelled`, `dropped` | `id`, `channel` | `nickel/core/agent.py` |
-| `index` | Índice de busca (notas, arquivos e memória): atualização, download do modelo de embeddings e vetores. | `updated`, `downloading`, `ready`, `error` | `changed`, `removed`, `notes`, `chunks`, `pending`, `embedded`, `detail` | `nickel/core/library.py` |
+| `index` | Índice de busca (notas, arquivos e memória) e grafo das notas: atualização, download do modelo de embeddings e vetores. | `updated`, `downloading`, `ready`, `error` | `changed`, `removed`, `notes`, `chunks`, `pending`, `embedded`, `linked`, `links`, `detail` | `nickel/core/library.py` |
 | `llm` | Chamadas ao modelo de linguagem. | `start`, `done`, `error` | `step`, `model`, `backend`, `requested_backend`, `think`, `duration_ms`, `prompt_tokens`, `completion_tokens`, `tokens_per_second`, `tool_calls`, `stopped`, `detail` | `nickel/core/agent.py` |
 | `model` | Ciclo do modelo local: ligar, voltar do repouso e desligar; `yielded` = saiu da memória para um vídeo renderizar; `kept`/`recalled` = instruções já lidas guardadas em disco e trazidas de volta. | `starting`, `waking`, `ready`, `stopped`, `yielded`, `kept`, `recalled`, `error` | `port`, `vision`, `tokens`, `detail` | `nickel/core/llama_runtime.py` |
 | `oauth` | Conexão de contas externas via OAuth (Google, Spotify). | `connected` | - | `nickel/app.py` |

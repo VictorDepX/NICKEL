@@ -53,6 +53,8 @@ export interface NotesIndex {
   notes: number;
   chunks: number;
   pending: number;
+  /** Ligações entre as notas (0 sem o grafo). */
+  links?: number;
   error: string;
 }
 

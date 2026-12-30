@@ -21,6 +21,18 @@ def _searchable(services) -> bool:
     return services.library is not None and services.library.has_notes
 
 
+def _title(ref: str) -> str:
+    return ref.rsplit("/", 1)[-1].removesuffix(".md")
+
+
+def _line(item) -> str:
+    return f"{_title(item.ref)}: {item.about}" if item.about else _title(item.ref)
+
+
+def _connected(services) -> bool:
+    return _searchable(services) and services.library.graph is not None and services.library.graph.ready
+
+
 def register(registry: ToolRegistry) -> None:
     @registry.add(
         "notes_capture",
@@ -66,7 +78,8 @@ def register(registry: ToolRegistry) -> None:
         "notes_search",
         "Procura por assunto nas notas pessoais do usuário no Obsidian (campanhas, projetos, ideias, referências). "
         "Chame antes de responder ou pedir detalhes quando ele perguntar de algo dele ('minha campanha', 'meu projeto', "
-        "'o que eu anotei'). Em query, só as palavras do assunto.",
+        "'o que eu anotei'). Em query, só as palavras do assunto. `linked` lista notas ligadas às encontradas: se a resposta "
+        "depender de uma delas, abra com notes_read.",
         {
             "type": "object",
             "properties": {
@@ -81,7 +94,8 @@ def register(registry: ToolRegistry) -> None:
     )
     async def notes_search(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         limit = max(1, min(int(args.get("limit") or 5), 10))
-        hits = await ctx.services.library.search_notes(args["query"], limit=limit, folder=args.get("folder"))
+        found = await ctx.services.library.explore_notes(args["query"], limit=limit, folder=args.get("folder"))
+        hits = found.hits
         if not hits:
             return ToolResult(True, f"Nenhuma nota sobre '{args['query']}'.", {"results": []})
         results = [
@@ -89,7 +103,10 @@ def register(registry: ToolRegistry) -> None:
             for hit in hits
         ]
         titles = ", ".join(dict.fromkeys(hit.title for hit in hits))
-        return ToolResult(True, f"{len(results)} trecho(s) em: {titles}.", {"results": results}, max_chars=8000)
+        data: dict[str, Any] = {"results": results}
+        if found.linked:
+            data["linked"] = [_line(item) + f" (ligada a {_title(item.via)})" for item in found.linked]
+        return ToolResult(True, f"{len(results)} trecho(s) em: {titles}.", data, max_chars=8000)
 
     @registry.add(
         "notes_read",
@@ -116,3 +133,39 @@ def register(registry: ToolRegistry) -> None:
         where = f" (parte {page.part} de {page.parts})" if page.parts > 1 else ""
         data = {"text": page.text, "part": page.part, "parts": page.parts}
         return ToolResult(True, f"Nota lida: {ref.removesuffix('.md')}{where}.", data, max_chars=len(page.text) * 2 + 500)
+
+    @registry.add(
+        "notes_links",
+        "Mostra as notas ligadas a uma nota do Obsidian, nos dois sentidos. Com `to`, o caminho de links entre as duas. "
+        "Use para 'o que tem a ver com X', 'qual a relação entre X e Y'.",
+        {
+            "type": "object",
+            "properties": {
+                "note": {"type": "string", "description": "Título ou caminho da nota"},
+                "to": {"type": "string", "description": "Outra nota, para achar o caminho entre elas (opcional)"},
+            },
+            "required": ["note"],
+        },
+        available=_connected,
+        private=True,
+    )
+    async def notes_links(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        library = ctx.services.library
+        await library.sync_notes(max_age=RESCAN_SECONDS)
+        refs: list[str] = []
+        for name in filter(None, (args["note"], args.get("to"))):
+            ref, options = library.find_note(name)
+            if ref is None:
+                hint = f" Existem: {'; '.join(option.removesuffix('.md') for option in options)}." if options else " Procure com notes_search."
+                return ToolResult.fail(f"Não achei uma nota única para '{name}'.{hint}")
+            refs.append(ref)
+        if len(refs) == 2:
+            trail = await library.note_path(*refs)
+            if not trail:
+                return ToolResult(True, f"Nenhum caminho de links entre {_title(refs[0])} e {_title(refs[1])}.", {"path": []})
+            return ToolResult(True, " → ".join(_title(item.ref) for item in trail) + ".", {"path": [_line(item) for item in trail]})
+        linked, total = await library.note_links(refs[0])
+        shown = f" Estas são as {len(linked)} mais próximas." if total > len(linked) else ""
+        return ToolResult(
+            True, f"{_title(refs[0])} tem {total} nota(s) ligada(s).{shown}", {"linked": [f"{item.via} {_line(item)}" for item in linked]}, max_chars=6000
+        )

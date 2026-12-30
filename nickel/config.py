@@ -120,6 +120,7 @@ class Settings:
 
     # Busca por significado (notas, arquivos e memória); desligada, a busca usa só palavras
     semantic_search: bool = True
+    notes_graph: bool = True  # a busca traz também as notas ligadas às encontradas (precisa do extra `graph`)
 
     # Internet: pesquisa (ddgs) e leitura de páginas
     web_search: bool = True
@@ -240,6 +241,7 @@ class Settings:
             obsidian_search_exclude=_list(env, "OBSIDIAN_SEARCH_EXCLUDE"),
             notes_in_cloud=_bool(env, "NOTES_IN_CLOUD", cls.notes_in_cloud),
             semantic_search=_bool(env, "SEMANTIC_SEARCH", cls.semantic_search),
+            notes_graph=_bool(env, "NOTES_GRAPH", cls.notes_graph),
             web_search=_bool(env, "WEB_SEARCH", cls.web_search),
             voice_enabled=_bool(env, "VOICE_ENABLED", cls.voice_enabled),
             stt_model=_str(env, "STT_MODEL", cls.stt_model),

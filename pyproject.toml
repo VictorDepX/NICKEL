@@ -37,6 +37,9 @@ search = [
   "huggingface-hub>=0.26",
   "numpy>=1.26",
 ]
+graph = [
+  "graphifyy==0.9.138",  # versão fixa: o projeto publica quase todo dia, e o NICKEL lê o graph.json dele
+]
 files = [
   "markitdown[docx,xlsx,pptx]>=0.1.3",
   "pypdfium2>=4.30",
@@ -59,13 +62,13 @@ server = [
   "piper-tts>=1.3",
   "shazamio>=0.7",
   "yt-dlp>=2025.1.1",
-  "nickel[search,files,web]",
+  "nickel[search,graph,files,web]",
 ]
 dev = [
   "pytest>=8.3",
   "pyflakes>=3.2",
 ]
-all = ["nickel[voice,music,search,files,web,mcp]"]
+all = ["nickel[voice,music,search,graph,files,web,mcp]"]
 
 [project.scripts]
 nickel = "nickel.cli:main"

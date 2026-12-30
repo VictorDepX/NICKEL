@@ -24,7 +24,7 @@ Um modelo de 26 bilhões de parâmetros em uma placa de 8 GB, com acesso às sua
 
 | Função | Como |
 |---|---|
-| **Responde com as suas notas** | Busca por significado no vault do Obsidian; a resposta mostra quando ele leu uma nota |
+| **Responde com as suas notas** | Busca por significado no vault do Obsidian e segue os links entre as notas; a resposta mostra quando ele leu uma nota |
 | **Pesquisa na internet** | Busca, abre páginas quando precisa e responde com o link das fontes |
 | **Lembra e agenda** | Lembretes por texto ou voz, com aviso no Windows e repetição |
 | **Trabalha sozinho** | Rotinas em horário fixo: ele liga o modelo, faz o pedido, avisa e desliga |

@@ -41,6 +41,7 @@ EXPOSED: dict[str, Exposed] = {
     "reminder_cancel": Exposed("Cancelar lembrete", destroys=True),
     "notes_search": Exposed("Buscar nas notas", reads=True),
     "notes_read": Exposed("Ler uma nota", reads=True),
+    "notes_links": Exposed("Ver as notas ligadas a uma nota", reads=True),
     "notes_capture": Exposed("Criar uma nota"),
     "memory_list": Exposed("Ver a memória", reads=True),
 }
