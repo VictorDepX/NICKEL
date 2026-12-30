@@ -42,6 +42,10 @@ Respostas completas e certas do Gemma, lidas uma a uma: nas 10 perguntas que ori
 
 As tabelas acima usam a pergunta inteira como consulta. Com as consultas que o Gemma escreve, os fatos necessários chegam em 15 de 18 casos; sem os modelos e as listas de nomes do vault (`OBSIDIAN_SEARCH_EXCLUDE`), em 16.
 
+### Resumos no vault
+
+Com um `summary` no frontmatter das 104 notas que não tinham e só a nota-índice dos geradores na busca (294 notas), as mesmas 19 perguntas foram de 16 para 17 respostas completas e certas, no mesmo tempo (~23 s). Os resumos foram escritos por quem já conhecia essas perguntas, então o ganho nelas vale menos; em 8 perguntas novas, sobre detalhes que não estão nos resumos, foram 8 certas, sem medida anterior para comparar. O resumo ajuda mais quando a consulta do modelo é vaga (só o nome da campanha), porque é o que ele lê das notas ligadas.
+
 ## Fora desta etapa
 
 - **Projetos de código.** O Graphify também lê código, e o mesmo grafo pode alimentar a tela de pastas conectadas.
