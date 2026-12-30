@@ -43,6 +43,8 @@ class ToolContext:
     # Workspace em uso no turno (pasta de notas, histórico). None em contextos sem workspace.
     workspace: "Workspace | None" = None
     chat: str | None = None  # conversa avulsa da GUI; None = a contínua da área
+    question_searched: bool = False  # a primeira busca nas notas já usou o texto do usuário
+    notes_sent: set[str] = field(default_factory=set)  # notas que o modelo já recebeu inteiras neste turno
 
     @property
     def conversation(self) -> str:

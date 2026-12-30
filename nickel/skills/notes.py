@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from nickel.core.library import RESCAN_SECONDS, snippet
+from nickel.core.library import RESCAN_SECONDS
 from nickel.core.skills import ToolContext, ToolRegistry, ToolResult
 from nickel.integrations.obsidian import KINDS
 
@@ -94,19 +94,28 @@ def register(registry: ToolRegistry) -> None:
     )
     async def notes_search(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         limit = max(1, min(int(args.get("limit") or 5), 10))
-        found = await ctx.services.library.explore_notes(args["query"], limit=limit, folder=args.get("folder"))
+        library = ctx.services.library
+        # Só na primeira busca do turno: se o modelo procura de novo, é porque quer outra coisa.
+        question = "" if ctx.question_searched else ctx.user_text
+        ctx.question_searched = True
+        found = await library.explore_notes(args["query"], question=question, limit=limit, folder=args.get("folder"))
         hits = found.hits
         if not hits:
             return ToolResult(True, f"Nenhuma nota sobre '{args['query']}'.", {"results": []})
-        results = [
-            {"note": hit.ref.removesuffix(".md"), "section": hit.heading, "text": snippet(hit.text, args["query"])}
-            for hit in hits
-        ]
+        results = []
+        for item in await library.passages(hits, args["query"]):
+            entry = {"note": item.ref.removesuffix(".md"), "section": item.section or None, "text": item.text}
+            if item.whole:
+                entry["section"] = "nota inteira"
+                if item.ref in ctx.notes_sent:
+                    entry["text"] = "(já enviada acima)"
+                ctx.notes_sent.add(item.ref)
+            results.append({key: value for key, value in entry.items() if value})
         titles = ", ".join(dict.fromkeys(hit.title for hit in hits))
         data: dict[str, Any] = {"results": results}
         if found.linked:
             data["linked"] = [_line(item) + f" (ligada a {_title(item.via)})" for item in found.linked]
-        return ToolResult(True, f"{len(results)} trecho(s) em: {titles}.", data, max_chars=8000)
+        return ToolResult(True, f"{len(results)} resultado(s) em: {titles}.", data, max_chars=12000)
 
     @registry.add(
         "notes_read",

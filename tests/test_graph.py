@@ -150,7 +150,7 @@ def test_headline_skips_labels_and_markup():
 # ------------------------------------------------------------------ busca e ferramentas
 def test_search_brings_the_linked_note(connected, services, llm):
     llm.queue(call("notes_search", query="contrabandista presa"), say("Na salga (Teja)."))
-    run(Agent(services, build_registry()).handle(Turn(channel="ui", text="onde trabalha a filha da contrabandista?")))
+    run(Agent(services, build_registry()).handle(Turn(channel="ui", text="fala da contrabandista presa")))
     data = json.loads(llm.calls[1]["messages"][-1]["content"])["data"]
     assert [item["note"] for item in data["results"]] == ["RPG/Miúda"]
     assert data["linked"] == ["Teja: Turno da noite na salga; D&D 5e. (ligada a Miúda)"]  # e não a do Diário, excluída

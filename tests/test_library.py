@@ -219,6 +219,46 @@ def test_notes_tools_search_and_read(services, llm, vault):
     assert read["ok"] and read["data"]["part"] == 2 and read["data"]["parts"] > 1
 
 
+def test_short_notes_go_whole_and_only_once(services, llm, vault):
+    write(vault, "Vessa.md", "---\ntags: [lore]\n---\n# Vessa\nRecruta do mês 19.\n## Por que importa\nBrilhou na infiltração do mês 23.")
+    llm.queue(call("notes_search", query="recruta"), call("notes_search", query="recruta mês"), say("Na infiltração."))
+    run(Agent(services, build_registry()).handle(Turn(channel="ui", text="em que operação a recruta se destacou?")))
+    first, second = (json.loads(llm.calls[n]["messages"][-1]["content"])["data"]["results"] for n in (1, 2))
+    assert first == [{"note": "Vessa", "section": "nota inteira", "text": "lore\n## Vessa\nRecruta do mês 19.\n## Por que importa\nBrilhou na infiltração do mês 23."}]
+    assert second == [{"note": "Vessa", "section": "nota inteira", "text": "(já enviada acima)"}]
+
+
+def test_long_notes_bring_the_next_sections_without_repeating(services, vault):
+    parts = "\n".join(f"## Parte {n}\nassunto {n} " + "palavra " * 40 for n in range(12))
+    write(vault, "Longa.md", f"# Longa\n{parts}\n## Preço\n5 po por cabeça")
+    library = services.library
+    found = run(library.explore_notes("assunto 10"))
+    passages = run(library.passages(found.hits, "assunto 10"))
+    target = next(item for item in passages if "assunto 10 " in item.text)
+    assert not target.whole and target.section.endswith("Parte 10")
+    assert "## Parte 11" in target.text and "5 po por cabeça" in target.text and "Parte 9" not in target.text
+    assert sum("5 po" in item.text for item in passages) == 1
+
+
+def test_a_search_has_a_size_limit(services, vault, monkeypatch):
+    monkeypatch.setattr(library_module, "PASSAGES_CHARS", 1000)
+    for number in range(4):
+        write(vault, f"N{number}.md", f"dragão {number} " + "texto " * 200)
+    found = run(services.library.explore_notes("dragão"))
+    passages = run(services.library.passages(found.hits, "dragão"))
+    assert [item.whole for item in passages] == [True, False, False, False]
+    assert all(len(item.text) <= 503 for item in passages[1:])
+
+
+def test_the_first_search_also_uses_what_the_user_wrote(services, llm, vault):
+    write(vault, "Pets.md", "O gato dorme na janela.")
+    llm.queue(call("notes_search", query="animal"), call("notes_search", query="animal"), say("Na janela."))
+    run(Agent(services, build_registry()).handle(Turn(channel="ui", text="onde dorme o gato?")))
+    first, second = (json.loads(llm.calls[n]["messages"][-1]["content"])["data"]["results"] for n in (1, 2))
+    assert [item["note"] for item in first] == ["Pets"] and second == []  # a segunda é só o que o modelo pediu
+    assert run(services.library.explore_notes("animal", question="gato " * 200)).hits == []  # texto colado fica de fora
+
+
 def test_not_knowing_about_the_users_things_triggers_one_search(services, llm, vault):
     write(vault, "Farol.md", "O vilão é Anselmo.")
     llm.queue(say("Preciso de mais informações. Qual é a campanha?"), call("notes_search", query="vilão campanha"), say("Anselmo."))

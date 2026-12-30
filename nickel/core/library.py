@@ -40,6 +40,10 @@ NOTE_MAX_BYTES = 5 * 1024 * 1024
 EMBED_BATCH = 16
 SNIPPET_CHARS = 500
 NOTE_FORMAT = "2"  # sobe quando `note_body` muda, para o índice regravar as notas
+WHOLE_NOTE_CHARS = 1600  # até aqui a nota achada vai inteira: as notas são curtas e a resposta costuma estar na seção ao lado
+WINDOW_CHARS = 1100  # nas longas, o trecho achado e as seções seguintes
+PASSAGES_CHARS = 6500  # soma de uma busca; depois disso, só a janela em volta das palavras
+QUESTION_CHARS = 400  # mensagem maior que isto (texto colado) não entra na busca
 PART_TOKENS = 2000  # tamanho de uma parte de `notes_read` e `file_read`
 
 # Memória por relevância. O e5 dá similaridade alta para tudo, então o corte desconta duas coisas: o quanto
@@ -63,6 +67,16 @@ class Page:
     text: str
     part: int
     parts: int
+
+
+@dataclass(frozen=True)
+class Passage:
+    """O que o modelo recebe de uma nota encontrada."""
+
+    ref: str
+    section: str
+    text: str
+    whole: bool = False
 
 
 @dataclass(frozen=True)
@@ -279,14 +293,46 @@ class Library:
     async def search_notes(self, query: str, *, limit: int = 5, folder: str | None = None) -> list[Hit]:
         return (await self.explore_notes(query, limit=limit, folder=folder)).hits
 
-    async def explore_notes(self, query: str, *, limit: int = 5, folder: str | None = None) -> Found:
-        """Busca e, em volta do que achou, as notas ligadas: perguntas sobre duas coisas costumam ter a outra metade ali."""
+    async def explore_notes(self, query: str, *, question: str = "", limit: int = 5, folder: str | None = None) -> Found:
+        """Busca e, em volta do que achou, as notas ligadas: perguntas sobre duas coisas costumam ter a outra metade ali.
+
+        `question` é o que o usuário escreveu: o modelo resume em palavras-chave e perde parte do pedido.
+        """
+        question = " ".join(question.split())
+        if question and len(question) <= QUESTION_CHARS:
+            query = f"{query}. {question}"
         await self.sync_notes(max_age=RESCAN_SECONDS)
         prefix = normalize(folder.replace("\\", "/").strip("/")) + "/" if folder else None
         accept = (lambda ref: normalize(ref).startswith(prefix)) if prefix else None
         vector = await self._query_vector(query)
         hits = await asyncio.to_thread(self.index.search, "note", query, vector=vector, limit=limit, accept=accept)
         return Found(hits, await asyncio.to_thread(self._linked_to, hits, vector, accept) if hits else [])
+
+    async def passages(self, hits: list[Hit], query: str) -> list[Passage]:
+        return await asyncio.to_thread(self._passages, hits, query)
+
+    def _passages(self, hits: list[Hit], query: str) -> list[Passage]:
+        out: list[Passage] = []
+        used, covered, whole = 0, set(), set()
+        for hit in hits:
+            if hit.ref in whole or (hit.ref, hit.seq) in covered:
+                continue
+            chunks = self.index.chunks("note", hit.ref)
+            if used >= PASSAGES_CHARS or hit.seq >= len(chunks):
+                item = Passage(hit.ref, hit.heading, snippet(hit.text, query))
+            elif len(text := _joined(chunks)) <= WHOLE_NOTE_CHARS:
+                whole.add(hit.ref)
+                item = Passage(hit.ref, "", text, whole=True)
+            else:
+                end, size = hit.seq, 0
+                while end < len(chunks) and (end == hit.seq or size + len(chunks[end].text) <= WINDOW_CHARS):
+                    size += len(chunks[end].text)
+                    covered.add((hit.ref, end))
+                    end += 1
+                item = Passage(hit.ref, hit.heading, _joined(chunks[hit.seq : end], after=hit.heading))
+            used += len(item.text)
+            out.append(item)
+        return out
 
     def _linked_to(self, hits: list[Hit], vector: Any, accept: Callable[[str], bool] | None) -> list[Linked]:
         if self.graph is None or not self.graph.ready:
@@ -496,6 +542,17 @@ class Library:
         self.index.close()
 
 
+def _joined(chunks: list[Chunk], *, after: str = "") -> str:
+    """Trechos seguidos num texto só, com o título de cada seção quando ela muda."""
+    lines: list[str] = []
+    for chunk in chunks:
+        if chunk.heading and chunk.heading != after:
+            lines.append(f"## {chunk.heading.rsplit(' › ', 1)[-1]}")
+        after = chunk.heading
+        lines.append(chunk.text.strip())
+    return "\n".join(line for line in lines if line)
+
+
 def free_ram() -> int:
     import psutil
 
@@ -514,4 +571,4 @@ def note_body(text: str) -> str:
     return "\n\n".join([*(part for part in opening if part), body])
 
 
-__all__ = ["Found", "Library", "Linked", "Page", "note_body", "paginate", "passage", "snippet"]
+__all__ = ["Found", "Library", "Linked", "Page", "Passage", "note_body", "paginate", "passage", "snippet"]
