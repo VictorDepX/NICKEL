@@ -105,6 +105,11 @@ def test_reading_and_writing_keep_the_file_style(files, project):
     assert (project / "windows.txt").read_bytes() == b"\xef\xbb\xbfa\r\nc\r\n"
     files.write("src/novo/item.ts", "x\n")
     assert files.read("./src/novo/item.ts") == "x\n" and files.read("src\\novo\\item.ts") == "x\n"
+    (project / ".github").mkdir()
+    (project / ".github" / "ci.yml").write_text("on: push\n")
+    assert files.read(".github/ci.yml") == "on: push\n"
+    with pytest.raises(FolderError, match="só lê"):
+        files.write(".github/ci.yml", "x")
     (project / "foto.txt").write_bytes(b"\0\1")
     with pytest.raises(FolderError, match="não é um arquivo de texto"):
         files.read("foto.txt")

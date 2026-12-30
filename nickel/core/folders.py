@@ -195,6 +195,8 @@ class FolderFiles:
     def write(self, relative: str, text: str) -> None:
         """Grava inteiro, por troca de arquivo. Mantém o fim de linha e a marca UTF-8 que o arquivo já usava."""
         clean, path = self.resolve(relative)
+        if clean.lower().startswith(".github/"):
+            raise FolderError(f"{clean} define o que roda no GitHub, com as chaves do repositório. O NICKEL só lê essa pasta.")
         if len(text.encode()) > MAX_FILE_BYTES:
             raise FolderError(f"{clean} ficaria grande demais.")
         old = path.read_bytes() if path.is_file() else b""

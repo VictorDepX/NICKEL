@@ -26,6 +26,7 @@ Um modelo de 26 bilhões de parâmetros em uma placa de 8 GB, com acesso às sua
 |---|---|
 | **Responde com as suas notas** | Busca por significado no vault do Obsidian e segue os links entre as notas; a resposta mostra quando ele leu uma nota |
 | **Pesquisa na internet** | Busca, abre páginas quando precisa e responde com o link das fontes |
+| **Trabalha nos seus projetos** | Lê uma pasta conectada, planeja o que você pedir e muda os arquivos com cópia e desfazer |
 | **Lembra e agenda** | Lembretes por texto ou voz, com aviso no Windows e repetição |
 | **Trabalha sozinho** | Rotinas em horário fixo: ele liga o modelo, faz o pedido, avisa e desliga |
 | **Lê arquivos e fotos** | PDF, Word, Excel, PowerPoint, CSV e imagens, direto na conversa |
@@ -35,7 +36,7 @@ Um modelo de 26 bilhões de parâmetros em uma placa de 8 GB, com acesso às sua
 
 Também toca Spotify, identifica músicas, envia e-mail, cria eventos na agenda e responde no WhatsApp, se você [conectar essas contas](docs/integracoes.md).
 
-**Você continua no controle.** Enviar e-mail, criar evento ou rotina e gravar memória pedem um "sim" antes. O Monitor mostra o que o modelo pensou, que ferramenta usou e quanto demorou.
+**Você continua no controle.** Enviar e-mail, criar evento ou rotina e gravar memória pedem um "sim" antes. O Monitor mostra quais notas ele leu, o que o modelo pensou, que ferramenta usou e quanto demorou.
 
 ## Telas
 
@@ -160,7 +161,7 @@ pytest                              # agente, ferramentas, API
 cd web && npm install && npm test   # interface
 ```
 
-São 824 testes, sem GPU nem rede. Python com FastAPI e SQLite no servidor; React 19, Vite, Tailwind e shadcn/ui na interface.
+São 908 testes, sem GPU nem rede. Python com FastAPI e SQLite no servidor; React 19, Vite, Tailwind e shadcn/ui na interface.
 
 ## Licença
 
