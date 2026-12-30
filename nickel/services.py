@@ -256,8 +256,11 @@ class Services:
             return self.llm_cloud
         return self.llm
 
-    def active_conversation(self) -> str:
-        return self.workspaces.active().conversation if self.workspaces else "main"
+    def notice_conversation(self) -> str:
+        """Onde ficam os lembretes. Com a escolha automática, no padrão: o ativo é só o assunto do último pedido."""
+        if self.workspaces is None:
+            return "main"
+        return (self.workspaces.default if self.workspaces.auto_route else self.workspaces.active()).conversation
 
     def google_ready(self) -> bool:
         return self.google is not None and self.google.status().get("status") == "ready"

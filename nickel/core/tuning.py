@@ -72,6 +72,7 @@ FIELDS: tuple[Field, ...] = (
     Field("llm_temperature", "Respostas", "Criatividade", "Baixa repete o caminho mais provável; alta varia mais e erra mais.", "float", 0, 1.5, 0.1),
     Field("llm_max_tokens", "Respostas", "Tamanho máximo da resposta", "Cerca de 1.500 palavras a cada 2.000 tokens.", "int", 256, 6144, 256, "tokens"),
     Field("agent_history_messages", "Respostas", "Mensagens lembradas na conversa", "Mais mensagens dão mais contexto e deixam a leitura mais lenta.", "int", 4, 40, 2, "mensagens"),
+    Field("workspace_auto_route", "Respostas", "Escolher o workspace sozinho", "Usa o workspace que combina com cada pedido. Sem isto, fica no último que você escolheu.", "bool"),
     Field("web_search", "Respostas", "Pesquisar na internet", "Sem isto, ele responde só com o que sabe e com as suas notas.", "bool"),
     Field("llama_idle_minutes", "Modelo", "Desligar depois de parado", "Tempo sem uso até o modelo sair da memória. 0 = nunca.", "int", 0, 240, 5, "min", when="model"),
     Field("llama_min_free_gb", "Modelo", "RAM livre para ligar", "Com menos que isto, o modelo não liga, para o PC não travar.", "float", 0, 18, 0.5, "GB"),

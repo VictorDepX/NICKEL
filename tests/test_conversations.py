@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from conftest import StreamingFakeLLM, call, run, say
 from nickel.app import create_app
 from nickel.core.agent import STOPPED, Agent, Turn
+from nickel.core.routines import RoutineStore
 from nickel.core.stores import title_from
 from nickel.skills import build_registry
 
@@ -164,3 +165,76 @@ def test_stop_keeps_what_was_written_and_cancels_the_model(services):
     assert cancelled == [True]
     assert services.conversations.recent(5)[-1].content == reply.text
     assert agent.stop() is False
+
+
+@pytest.fixture
+def spaces(services):
+    folder = services.settings.workspaces_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "codigo.md").write_text("---\nname: Código\nkeywords: [bug, deploy]\n---\nSeja direto.\n", encoding="utf-8")
+    (folder / "rpg.md").write_text("---\nname: RPG\nkeywords: [dado, monstro]\n---\nNarre.\n", encoding="utf-8")
+    services.workspaces.refresh()
+
+
+def test_conversations_are_filed_like_projects(client, services, spaces):
+    chat = _new(client)
+    reply = _send(client, "tem um bug no deploy", conversation=chat)
+    assert reply["workspace"] == "codigo"
+    assert [m["workspace"] for m in client.get("/api/messages", params={"conversation": chat}).json()] == ["codigo", "codigo"]
+
+    chosen = client.post("/api/conversations", params={"workspace": "rpg"}).json()
+    assert (chosen["workspace"], chosen["fixed"]) == ("rpg", 1)
+    assert _send(client, "tem um bug no deploy", conversation=chosen["id"])["workspace"] == "rpg"  # a escolha do usuário vale
+
+    assert {row["id"] for row in client.get("/api/conversations").json()} == {chat, chosen["id"]}
+    assert [row["id"] for row in client.get("/api/conversations", params={"workspace": "codigo"}).json()] == [chat]
+    info = client.get("/api/workspaces").json()
+    assert info["auto"] is True
+    assert {item["id"]: item["conversations"] for item in info["items"]} == {"geral": 0, "codigo": 1, "rpg": 1}
+
+
+def test_moving_a_conversation_and_giving_the_choice_back(client, services, spaces):
+    chat = _new(client)
+    _send(client, "tem um bug no deploy", conversation=chat)
+    row = client.patch(f"/api/conversations/{chat}", json={"workspace": "rpg"}).json()
+    assert (row["workspace"], row["fixed"], row["title"]) == ("rpg", 1, "tem um bug no deploy")
+    assert client.patch(f"/api/conversations/{chat}", json={"workspace": "nada"}).status_code == 404
+    row = client.patch(f"/api/conversations/{chat}", json={"auto": True}).json()
+    assert (row["workspace"], row["fixed"]) == ("rpg", 0)
+
+
+def test_redo_in_another_workspace(client, services, spaces):
+    _send(client, "me ajuda com isso")
+    question = client.get("/api/messages").json()[0]["id"]
+    assert _send(client, "", replace_id=question, workspace="codigo")["workspace"] == "codigo"
+    assert client.get("/api/state").json()["workspace"] == "codigo"
+    assert client.get("/api/messages", params={"workspace": "geral"}).json() == []
+    question = client.get("/api/messages").json()[0]["id"]
+    assert _send(client, "", replace_id=question)["workspace"] == "codigo"  # repetir fica no mesmo
+    assert client.post("/api/chat", json={"text": "oi", "workspace": "nada"}).status_code == 404
+
+
+def test_old_messages_show_the_workspace_of_their_conversation(client, services, spaces):
+    services.db.execute(
+        "INSERT INTO messages (conversation, channel, role, content, created_at) VALUES ('rpg', 'ui', 'assistant', 'antiga', '2026-10-01')"
+    )
+    assert client.get("/api/messages", params={"workspace": "rpg"}).json()[0]["workspace"] == "rpg"
+
+
+def test_a_routine_lives_in_the_workspace_of_its_request(client, services, spaces):
+    services.routines = RoutineStore(services.db, "America/Sao_Paulo")
+    row = client.post("/api/routines", json={"title": "Revisão", "prompt": "liste cada bug do deploy", "time": "08:00", "days": "01234"})
+    assert row.status_code == 201 and row.json()["workspace"] == "codigo"
+
+
+def test_whatsapp_replies_name_the_workspace(services, spaces):
+    from nickel.channels.whatsapp import WhatsAppChannel
+
+    from conftest import FakeWhatsApp
+
+    services.whatsapp = FakeWhatsApp()
+    channel = WhatsAppChannel(services, Agent(services, build_registry()))
+    services.llm.queue(say("Veja o log."))
+    run(channel.handle_inbound({"id": "1", "type": "chat", "body": "tem um bug no deploy"}))
+    assert services.whatsapp.sent == ["_Código_\nVeja o log."]
+    assert services.conversations.recent(1, "codigo")[0].content == "Veja o log."  # o rótulo não entra no histórico

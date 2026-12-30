@@ -37,6 +37,7 @@ from nickel.core.routines import RoutineError, RoutineRunner
 from nickel.core.skills import ToolRegistry
 from nickel.core.sysmon import MemorySampler
 from nickel.core.workshop import Workshop
+from nickel.core.workspaces import Workspace
 from nickel.folders_api import register_folders
 from nickel.integrations.spotify import SpotifyError
 from nickel.mcp_server import EXPOSED
@@ -342,6 +343,12 @@ def create_app(
         return memory_sampler.snapshot()
 
     # ------------------------------------------------------------------ Conversas
+    def workspace_or_404(identifier: str) -> Workspace:
+        selected = services.workspaces.get(identifier)
+        if selected is None:
+            raise HTTPException(404, "Workspace inexistente.")
+        return selected
+
     def conversation_row(conversation: str) -> dict[str, Any]:
         row = services.conversations.get(conversation)
         if row is None:
@@ -350,15 +357,15 @@ def create_app(
 
     @app.get("/api/conversations")
     async def conversations(workspace: str | None = None) -> list[dict[str, Any]]:
-        selected = services.workspaces.get(workspace) if workspace else services.workspaces.active()
-        if selected is None:
-            raise HTTPException(404, "Workspace inexistente.")
-        return services.conversations.list(selected.id)
+        return services.conversations.list(workspace_or_404(workspace).id if workspace else None)
 
     @app.post("/api/conversations", status_code=201)
-    async def create_conversation(temporary: bool = False) -> dict[str, Any]:
-        store = services.conversations
-        return (store.create_temporary if temporary else store.create)(services.workspaces.active().id)
+    async def create_conversation(temporary: bool = False, workspace: str | None = None) -> dict[str, Any]:
+        """Sem `workspace`, o primeiro pedido decide onde a conversa fica arquivada."""
+        store, manager = services.conversations, services.workspaces
+        home = workspace_or_404(workspace) if workspace else manager.default if manager.auto_route else manager.active()
+        fixed = workspace is not None or not manager.auto_route
+        return (store.create_temporary if temporary else store.create)(home.id, fixed=fixed)
 
     @app.get("/api/conversations/search")
     async def search_conversations(q: str = "") -> list[dict[str, Any]]:
@@ -379,12 +386,19 @@ def create_app(
         return found
 
     @app.patch("/api/conversations/{conversation}")
-    async def rename_conversation(conversation: str, payload: dict[str, Any]) -> dict[str, Any]:
-        title = str(payload.get("title") or "").strip()[:120]
-        if not title:
-            raise HTTPException(422, "Escreva um título.")
+    async def update_conversation(conversation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """`title` renomeia; `workspace` arquiva em outro e fixa a escolha; `auto` devolve a escolha ao NICKEL."""
+        store = services.conversations
         conversation_row(conversation)
-        services.conversations.rename(conversation, title)
+        if payload.get("workspace"):
+            store.file(conversation, workspace_or_404(str(payload["workspace"])).id, fixed=True)
+        elif payload.get("auto") is True:
+            store.file(conversation, fixed=False)
+        else:
+            title = str(payload.get("title") or "").strip()[:120]
+            if not title:
+                raise HTTPException(422, "Escreva um título.")
+            store.rename(conversation, title)
         return conversation_row(conversation)
 
     @app.delete("/api/conversations/{conversation}")
@@ -409,14 +423,16 @@ def create_app(
     @app.get("/api/messages")
     async def messages(limit: int = 60, workspace: str | None = None, conversation: str | None = None) -> list[dict[str, Any]]:
         if conversation:
-            target = conversation_row(conversation)["id"]
+            row = conversation_row(conversation)
+            target, home = row["id"], row["workspace"]
         else:
-            selected = services.workspaces.get(workspace) if workspace else services.workspaces.active()
-            if selected is None:
-                raise HTTPException(404, "Workspace inexistente.")
-            target = selected.conversation
+            selected = workspace_or_404(workspace) if workspace else services.workspaces.active()
+            target, home = selected.conversation, selected.id
         recent = services.conversations.recent(min(limit, 300), target)
-        return [{**message.__dict__, "attachments": _public_attachments(message.attachments)} for message in recent]
+        return [
+            {**message.__dict__, "workspace": message.workspace or home, "attachments": _public_attachments(message.attachments)}
+            for message in recent
+        ]
 
     @app.get("/api/media/{name}")
     async def media(name: str) -> FileResponse:
@@ -433,14 +449,17 @@ def create_app(
     async def workspaces() -> dict[str, Any]:
         manager = services.workspaces
         manager.refresh()
-        active = manager.active()
+        active, filed = manager.active(), services.conversations.filed()
         return {
             "active": active.id,
+            "auto": manager.auto_route,
             "items": [
                 {
                     "id": item.id,
                     "name": item.name,
                     "description": item.description,
+                    "instructions": item.instructions,
+                    "conversations": filed.get(item.id, 0),
                     "aliases": list(item.aliases),
                     "backend": item.backend,
                     "tools": None if item.tools is None else list(item.tools),
@@ -452,10 +471,7 @@ def create_app(
 
     @app.post("/api/workspaces/{workspace_id}/activate")
     async def activate_workspace(workspace_id: str) -> dict[str, Any]:
-        try:
-            selected = services.workspaces.activate(workspace_id)
-        except KeyError:
-            raise HTTPException(404, "Workspace inexistente.")
+        selected = services.workspaces.activate(workspace_or_404(workspace_id).id)
         return {"active": selected.id, "name": selected.name}
 
     def speak_preference() -> bool:
@@ -463,12 +479,14 @@ def create_app(
         return services.state is not None and services.state.get(SPEAK_KEY) == "1"
 
     async def build_turn(payload: dict[str, Any]) -> Turn:
-        """Valida o pedido da GUI. Com `replace_id`, refaz uma mensagem do usuário (com texto novo ou o mesmo)."""
+        """Valida o pedido da GUI. Com `replace_id`, refaz uma mensagem do usuário (com texto novo ou o mesmo).
+        Com `workspace`, o pedido usa esse, sem o NICKEL escolher."""
         text = str(payload.get("text") or "").strip()
         chat = str(payload["conversation"]) if payload.get("conversation") else None
         if chat:
             conversation_row(chat)
         think = payload.get("think")
+        picked = workspace_or_404(str(payload["workspace"])).id if payload.get("workspace") else None
         common: dict[str, Any] = {"channel": "ui", "think": think if isinstance(think, bool) else None, "chat": chat}
         if payload.get("replace_id") is not None:
             place = chat or services.workspaces.active().conversation
@@ -478,7 +496,13 @@ def create_app(
             attachments = [item for item in original.attachments if item.get("type") in {"image", "file"}]
             images = await asyncio.to_thread(read_images, attachments)
             return Turn(
-                text=text or original.content, images=images, attachments=attachments, replaces=original.id, **common
+                text=text or original.content,
+                images=images,
+                attachments=attachments,
+                replaces=original.id,
+                replaces_in=place,
+                workspace=picked or (None if text else original.workspace),  # repetir não troca de workspace
+                **common,
             )
         try:
             images = await asyncio.to_thread(save_images, payload.get("images"), settings.media_dir)
@@ -491,6 +515,7 @@ def create_app(
             text=text or (NO_IMAGE_TEXT if images else NO_FILE_TEXT),
             images=[image.b64 for image in images],
             attachments=[{"type": "image", "path": str(i.path), "mime": i.mime} for i in images] + files,
+            workspace=picked,
             **common,
         )
 
@@ -509,6 +534,7 @@ def create_app(
                 "pending_action_id": reply.pending_action_id,
                 "links": reply.links,
                 "stopped": reply.stopped,
+                "workspace": reply.workspace.id if reply.workspace else services.workspaces.active().id,
             }
 
         with run_scope(new_run_id()) as run_id:  # a fala herda o run_id do turno (mesma execução no Monitor)
@@ -734,6 +760,10 @@ def create_app(
             raise HTTPException(404, "Esta rotina não existe mais.")
         return row
 
+    async def routine_workspace(prompt: str) -> str:
+        manager = services.workspaces
+        return (await agent.router.pick(prompt)).workspace.id if manager.auto_route else manager.active().id
+
     @app.get("/api/routines")
     async def list_routines() -> list[dict[str, Any]]:
         return routine_store().all()
@@ -741,7 +771,7 @@ def create_app(
     @app.post("/api/routines", status_code=201)
     async def create_routine(payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            return routine_store().create(payload, services.workspaces.active().id)
+            return routine_store().create(payload, await routine_workspace(str(payload.get("prompt") or "")))
         except RoutineError as exc:
             raise HTTPException(422, str(exc)) from exc
 

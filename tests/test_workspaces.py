@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 
 from nickel.core.agent import Agent, Turn
+from nickel.core.routing import Router
 from nickel.core.llm import OpenAICompatClient, make_cloud_llm, make_llm
 from nickel.core.skills import ToolContext, ToolRegistry, ToolResult
 from nickel.core.stores import StateStore
@@ -141,14 +144,73 @@ def test_active_workspace_persists_in_state(wsdir, services):
     assert second.active().id == "geral"  # workspace que sumiu volta ao padrão
 
 
-def test_auto_route_needs_threshold_and_no_tie(wsdir):
-    manager = make_manager(wsdir, auto_route=True, auto_threshold=2)
-    assert manager.resolve("o investigador perdeu sanidade").workspace.id == "rpg-coc"
-    manager.activate("geral")
-    assert manager.resolve("só uma palavra: sanidade").workspace.id == "geral"
-    assert manager.resolve("investigador sanidade bug typescript").workspace.id == "geral"  # empate 2 x 2
-    off = make_manager(wsdir, auto_route=False)
-    assert off.resolve("investigador sanidade guardião").workspace.id == "geral"
+def pick(manager, text, current=None, embedder=None):
+    services = SimpleNamespace(workspaces=manager, library=SimpleNamespace(embedder=embedder))
+    choice = run(Router(services).pick(text, manager.get(current) if current else None))
+    return choice.workspace.id, choice.reason
+
+
+def test_words_need_threshold_and_no_tie(wsdir):
+    manager = make_manager(wsdir, auto_threshold=2)
+    assert pick(manager, "o investigador perdeu sanidade") == ("rpg-coc", "request")
+    assert pick(manager, "só uma palavra: sanidade") == ("geral", "default")
+    assert pick(manager, "investigador sanidade bug typescript", "codigo") == ("codigo", "kept")  # empate 2 x 2
+
+
+def test_an_action_goes_to_who_has_the_tool(settings):
+    write(settings.workspaces_dir, "codigo.md", "---\nname: Código\nkeywords: [bug, deploy]\ntools: [notes_*]\n---\n")
+    write(settings.workspaces_dir, "vendas.md", "---\nname: Vendas\nkeywords: [lead, cliente]\ntools: [email_*, reminder_*]\n---\n")
+    manager = make_manager(settings.workspaces_dir)
+    assert pick(manager, "me lembra de ver o bug do deploy amanhã", "codigo") == ("geral", "request")
+    assert pick(manager, "me lembra de ligar pro cliente do lead novo", "vendas") == ("vendas", "request")
+    assert pick(manager, "lê meus e-mails", "codigo") == ("geral", "request")
+    assert pick(manager, "crie um componente de agenda para o bug do deploy", "codigo") == ("codigo", "request")
+
+
+class ThemeEmbedder:
+    """Um eixo por assunto: basta para exercitar o classificador sem baixar o modelo."""
+
+    ready = True
+    themes = (("dado", "monstro"), ("código", "erro"), ("música", "lembrete"), ("outro", "curto", "melhor", "obrigado"))
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def query(self, text: str):
+        self.calls.append(text)
+        vector = np.array([0.2, *(float(sum(word in text.lower() for word in theme)) for theme in self.themes)])
+        return vector / np.linalg.norm(vector)
+
+
+def test_meaning_decides_and_follow_ups_stay(settings):
+    write(settings.workspaces_dir, "geral.md", "---\nname: Geral\nexamples:\n  - toque uma música\n  - crie um lembrete\n---\n")
+    write(settings.workspaces_dir, "rpg.md", "---\nname: RPG\nexamples:\n  - role um dado\n  - descreva o monstro\n---\n")
+    write(settings.workspaces_dir, "codigo.md", "---\nname: Código\nexamples:\n  - corrija o erro\n  - revise o código\n---\n")
+    manager, embedder = make_manager(settings.workspaces_dir, directory=settings.workspaces_dir), ThemeEmbedder()
+    assert pick(manager, "que dado eu uso?", "codigo", embedder) == ("rpg", "request")
+    assert pick(manager, "por que deu erro?", None, embedder) == ("codigo", "request")
+    assert pick(manager, "e o outro?", "rpg", embedder) == ("rpg", "kept")
+    assert pick(manager, "e o outro?", None, embedder) == ("geral", "default")
+
+    router = Router(SimpleNamespace(workspaces=manager, library=SimpleNamespace(embedder=embedder)))
+    run(router.pick("dado"))
+    embedder.calls.clear()
+    run(router.pick("dado"))
+    assert embedder.calls == ["dado"]  # os exemplos só são lidos de novo quando os arquivos mudam
+    write(settings.workspaces_dir, "rpg.md", "---\nname: RPG\nexamples: [dado, monstro, outro dado]\n---\n")
+    manager.refresh()
+    run(router.pick("dado"))
+    assert "outro dado" in embedder.calls
+
+
+def test_a_broken_model_falls_back_to_words(wsdir):
+    class Broken:
+        ready = True
+
+        def query(self, text):
+            raise RuntimeError("arquivo corrompido")
+
+    assert pick(make_manager(wsdir), "o investigador perdeu sanidade", None, Broken()) == ("rpg-coc", "request")
 
 
 def test_edits_are_picked_up_without_restart(settings):
@@ -238,7 +300,7 @@ def test_tools_are_filtered_and_guarded(services, llm, registry, wsdir):
     assert [t["function"]["name"] for t in llm.calls[1]["tools"]] == ["echo"]  # email_send fora
 
     llm.queue(call("email_send"), say("não consegui"))
-    reply = run(agent.handle(Turn(channel="ui", text="manda um e-mail")))
+    reply = run(agent.handle(Turn(channel="ui", text="manda aquilo de novo")))
     assert "EMAIL" not in registry.executed and reply.text == "não consegui"
     assert "Tool desconhecida: email_send" in llm.calls[-1]["messages"][-1]["content"]
 
@@ -251,12 +313,85 @@ def test_switch_drops_pending_confirmation(services, llm, wsdir):
     assert services.pending.current() is None
 
 
-def test_auto_route_prefixes_reply(services, llm, registry, wsdir):
-    services.settings = services.settings.with_overrides(workspace_auto_route=True)
-    agent = make_agent(services, registry, wsdir)
+def ask(agent, llm, text, **turn):
     llm.queue(say("Claro."))
-    reply = run(agent.handle(Turn(channel="whatsapp", text="o investigador perdeu sanidade")))
-    assert reply.text == "↪ RPG CoC\nClaro."
+    return run(agent.handle(Turn(**{"channel": "ui", "text": text, **turn})))
+
+
+def test_each_request_uses_its_workspace_and_the_reply_says_which(services, llm, registry, wsdir):
+    agent = make_agent(services, registry, wsdir)
+    reply = ask(agent, llm, "o investigador perdeu sanidade")
+    assert (reply.text, reply.workspace.id, reply.switched) == ("Claro.", "rpg-coc", True)
+    assert "Você é o Guardião" in llm.calls[-1]["messages"][0]["content"]
+    assert [m.workspace for m in services.conversations.recent(5, "rpg-coc")] == ["rpg-coc", "rpg-coc"]
+
+    follow = ask(agent, llm, "e depois?")
+    assert (follow.workspace.id, follow.switched) == ("rpg-coc", False)
+    assert ask(agent, llm, "tem um bug no typescript").workspace.id == "codigo"
+
+
+def test_automatic_choice_expires_but_the_users_does_not(services, llm, registry, wsdir):
+    agent = make_agent(services, registry, wsdir)
+    old = lambda: services.db.execute("UPDATE state SET updated_at = '2026-01-01T00:00:00+00:00'")
+    ask(agent, llm, "o investigador perdeu sanidade")
+    old()
+    assert ask(agent, llm, "e depois?").workspace.id == "geral"
+    ask(agent, llm, "/rpg oi")
+    old()
+    assert ask(agent, llm, "e depois?").workspace.id == "rpg-coc"
+
+
+def test_whatsapp_and_the_pc_do_not_move_each_other(services, llm, registry, wsdir):
+    agent = make_agent(services, registry, wsdir)
+    ask(agent, llm, "o investigador perdeu sanidade", channel="whatsapp")
+    assert services.workspaces.active().id == "geral" and services.workspaces.active("whatsapp").id == "rpg-coc"
+    assert ask(agent, llm, "e depois?", channel="whatsapp").workspace.id == "rpg-coc"
+    assert ask(agent, llm, "e depois?").workspace.id == "geral"
+
+
+def test_turned_off_it_stays_where_the_user_put_it(services, llm, registry, wsdir):
+    services.settings = services.settings.with_overrides(workspace_auto_route=False)
+    agent = make_agent(services, registry, wsdir)
+    assert ask(agent, llm, "o investigador perdeu sanidade").workspace.id == "geral"
+
+
+def test_a_conversation_is_filed_by_its_first_request(services, llm, registry, wsdir):
+    agent, store = make_agent(services, registry, wsdir), services.conversations
+    chat = store.create("geral")["id"]
+    ask(agent, llm, "o investigador perdeu sanidade", chat=chat)
+    assert store.get(chat)["workspace"] == "rpg-coc"
+
+    other = ask(agent, llm, "agora um bug no typescript", chat=chat)  # um pedido de outro assunto não muda o arquivo
+    assert other.workspace.id == "codigo" and store.get(chat)["workspace"] == "rpg-coc"
+    assert ask(agent, llm, "e depois?", chat=chat).workspace.id == "codigo"  # continua a última resposta
+    assert services.workspaces.active().id == "geral"  # a contínua não é afetada
+
+    store.file(chat, "geral", fixed=True)
+    assert ask(agent, llm, "o investigador perdeu sanidade", chat=chat).workspace.id == "geral"
+
+
+def test_yes_to_a_pending_action_is_not_a_new_subject(services, llm, wsdir):
+    agent = make_agent(services, build_registry(), wsdir)
+    ask(agent, llm, "o investigador perdeu sanidade")
+    services.db.execute("UPDATE state SET updated_at = '2026-01-01T00:00:00+00:00'")
+    services.pending.create("memory_save", {"key": "a", "value": "b"}, "guardar a", channel="ui")
+    assert run(agent.handle(Turn(channel="ui", text="sim"))).workspace.id == "rpg-coc"
+    assert services.memory.all()
+
+
+def test_redoing_in_another_workspace_moves_the_question(services, llm, registry, wsdir):
+    agent, store = make_agent(services, registry, wsdir), services.conversations
+    ask(agent, llm, "e aí?")
+    question = store.recent(2)[0]
+    reply = ask(agent, llm, "e aí?", workspace="codigo", replaces=question.id, replaces_in="main")
+    assert reply.workspace.id == "codigo" and store.recent(5) == []
+    assert [m.content for m in store.recent(5, "codigo")] == ["e aí?", "Claro."]
+
+
+def test_reminders_and_outside_calls_ignore_the_automatic_choice(services, llm, registry, wsdir):
+    agent = make_agent(services, registry, wsdir)
+    ask(agent, llm, "o investigador perdeu sanidade")
+    assert services.notice_conversation() == "main" and agent._outside_workspace().id == "geral"
 
 
 class NamedLLM(FakeLLM):

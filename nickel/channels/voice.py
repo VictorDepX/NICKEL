@@ -110,11 +110,14 @@ class VoiceController:
             self._set_state("thinking", {"chars": len(text)})
             reply = await self.agent.handle(Turn(channel="voice", text=text))
             self._set_state("speaking")
-            self._notify(reply.text)
+            name = self.services.workspaces.label(reply.workspace)
+            self._notify(f"{name}: {reply.text}" if name else reply.text)
             if settings.voice_open_links and reply.links:
                 await open_link(reply.links[0])
             if self.services.tts is not None:
-                error = await self.services.speak(reply.text, source="voice")  # nunca levanta
+                # Falado, o nome só entra quando muda: ouvi-lo em toda resposta cansa.
+                spoken = f"{name}. {reply.text}" if name and reply.switched else reply.text
+                error = await self.services.speak(spoken, source="voice")  # nunca levanta
                 if error:
                     self._notify(f"Erro na voz: {error}")
         except NoMicrophone as exc:

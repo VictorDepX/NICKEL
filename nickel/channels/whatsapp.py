@@ -172,6 +172,7 @@ class WhatsAppChannel:
         audit.record("whatsapp", "inbound", "received", {"type": payload.get("type"), "id": message_id})
         client = self.services.whatsapp
         voice_text: str | None = None
+        label = ""
         try:
             turn = await self.build_turn(payload)
             if isinstance(turn, str):
@@ -179,6 +180,8 @@ class WhatsAppChannel:
             else:
                 reply = await self._run_agent(turn)
                 reply_text = reply.text
+                name = self.services.workspaces.label(reply.workspace)
+                label = f"_{name}_\n" if name else ""  # quem respondeu, em itálico
                 if (
                     self.services.settings.wa_voice_replies
                     and turn.last_audio_path is not None
@@ -192,7 +195,7 @@ class WhatsAppChannel:
             reply_text = f"Erro interno ao processar a mensagem: {exc}"
         # O texto nunca espera a voz: sai primeiro, e a nota de voz vem depois, em segundo plano.
         if client is not None:
-            await client.send_text(reply_text)
+            await client.send_text(label + reply_text)
         voice_reply = voice_text is not None and client is not None
         if voice_reply:
             task = asyncio.create_task(self._send_voice(voice_text))

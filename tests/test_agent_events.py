@@ -87,7 +87,7 @@ def test_turn_emits_ordered_events_with_single_run_id(services, llm, registry):
     assert start["name"] == "ui"
     assert start["detail"] == {"channel": "ui", "workspace": services.workspaces.active().id, "text": "repete abc", "chars": 10}
     route = events[1]["detail"]
-    assert route == {"command": None, "workspace": services.workspaces.active().id, "switched": False, "auto": False}
+    assert route == {"command": None, "workspace": services.workspaces.active().id, "switched": False, "reason": "default"}
     prompt = events[2]["detail"]
     assert prompt["messages"] == 2 and prompt["history"] == 0 and prompt["tools"] >= 1
     assert prompt["system_chars"] > 0

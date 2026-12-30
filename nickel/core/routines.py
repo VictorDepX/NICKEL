@@ -176,7 +176,7 @@ class RoutineRunner:
         was_off = llama is not None and await llama.state() in {"off", "sleeping"}
         chat = routine["chat"]
         if not chat or services.conversations.get(chat) is None:
-            chat = services.conversations.create(routine["workspace"], routine["title"])["id"]
+            chat = services.conversations.create(routine["workspace"], routine["title"], fixed=True)["id"]
         before = services.conversations.recent(1, chat)
         services.audit.record("routine", routine["title"], "start", {"id": routine["id"], "chat": chat})
         try:

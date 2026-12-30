@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 
 log = logging.getLogger(__name__)
-MAX_FILES = 4  # ~0,7 GB cada: um por workspace, canal e modo Pensar
+MAX_FILES = 8  # ~0,7 GB cada: um por workspace, canal e modo Pensar; trocar de workspace lê daqui
 MIN_FREE_GB = 5.0
 _PROBES = ("A", "Z")  # duas mensagens diferentes: o que o template tem de igual nelas é o começo fixo
 

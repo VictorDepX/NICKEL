@@ -94,7 +94,7 @@ def test_keeps_the_most_used_files_and_respects_a_full_disk(tmp_path, monkeypatc
         file.write_text("")
         os.utime(file, (1000 - age, 1000 - age))
     assert run(cache.keep(tmp_path / "novo.bin", "Regras.", None, False))
-    assert {file.stem for file in tmp_path.iterdir()} == {"novo", "0", "1", "2"}
+    assert {file.stem for file in tmp_path.iterdir()} == {"novo", *(str(age) for age in range(MAX_FILES - 1))}
 
     monkeypatch.setattr(prompt_cache, "MIN_FREE_GB", 10**9)
     assert run(cache.keep(tmp_path / "outro.bin", "Regras.", None, False)) == 0

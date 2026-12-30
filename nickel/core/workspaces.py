@@ -10,6 +10,9 @@ Cada workspace é um arquivo Markdown em `WORKSPACES_DIR`, com frontmatter simpl
     description: Guardião de Chamado de Cthulhu 7e
     aliases: [rpg, coc]
     keywords: [investigador, sanidade, guardião]
+    examples:                 # pedidos típicos: é por eles que o NICKEL reconhece o assunto
+      - descreva a cena no porão
+      - qual teste de perícia o investigador faz?
     tools: [notes_*]          # padrões fnmatch; omitido = todas; [] = nenhuma
     backend: local            # local | cloud
     think: false
@@ -40,6 +43,9 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 ACTIVE_KEY = "workspace.active"
+CHOSEN = "workspace.chosen"  # "1": escolhido pelo usuário; "0": pelo NICKEL
+OWN_CHANNELS = {"whatsapp"}  # têm o próprio workspace ativo: uma mensagem do celular não muda a tela do PC
+FOLLOW_UP_SECONDS = 30 * 60  # depois disso, um pedido sem assunto claro não é mais continuação do anterior
 LIST_COMMANDS = {"ws", "workspace", "workspaces", "projeto", "projetos"}
 _FRONT_KEY = re.compile(r"^([A-Za-z_][\w-]*)\s*:\s*(.*)$")
 
@@ -62,6 +68,7 @@ class Workspace:
     instructions: str = ""
     aliases: tuple[str, ...] = ()
     keywords: tuple[str, ...] = ()
+    examples: tuple[str, ...] = ()
     tools: tuple[str, ...] | None = None  # None = todas; padrões fnmatch
     backend: str = "local"
     think: bool | None = None
@@ -176,6 +183,7 @@ def workspace_from_text(identifier: str, text: str, *, is_default: bool = False)
         instructions=body,
         aliases=_list(meta.get("aliases")),
         keywords=_list(meta.get("keywords")),
+        examples=_list(meta.get("examples")),
         tools=tools,
         backend=backend if backend in {"local", "cloud"} else "local",
         think=_bool(meta.get("think")),
@@ -216,7 +224,7 @@ class Resolution:
     text: str
     command: str | None = None  # "list" | "switch" | "unknown"
     switched: bool = False
-    auto: bool = False
+    reason: str = "active"  # "command" | "chosen" | "active" | os motivos de `routing.Choice`
     target: str | None = None  # nome digitado, quando "unknown"
 
     @property
@@ -234,13 +242,15 @@ class WorkspaceManager:
         auto_route: bool = False,
         auto_threshold: int = 2,
         directory: Path | None = None,
+        settings: "Settings | None" = None,
     ) -> None:
         self.default_id = slugify(default_id) or "geral"
         self.state = state
-        self.auto_route = auto_route
+        self.settings = settings  # com ele, ligar ou desligar em Configurações vale na hora
+        self._auto_route = auto_route
         self.auto_threshold = max(1, auto_threshold)
         self.directory = directory
-        self._memory_active: str | None = None
+        self._memory: dict[str, str] = {}
         self._signature: tuple[tuple[str, float, int], ...] | None = None
         self._workspaces: dict[str, Workspace] = {}
         self._index: dict[str, str] = {}
@@ -255,9 +265,14 @@ class WorkspaceManager:
             auto_route=settings.workspace_auto_route,
             auto_threshold=settings.workspace_auto_threshold,
             directory=settings.workspaces_dir,
+            settings=settings,
         )
         manager._signature = manager._scan()
         return manager
+
+    @property
+    def auto_route(self) -> bool:
+        return self.settings.workspace_auto_route if self.settings is not None else self._auto_route
 
     # -- catálogo
     def _set(self, workspaces: dict[str, Workspace]) -> None:
@@ -302,24 +317,45 @@ class WorkspaceManager:
         return self._workspaces[self.default_id]
 
     # -- ativo
-    def active(self) -> Workspace:
-        stored = self.state.get(ACTIVE_KEY) if self.state else self._memory_active
-        return self._workspaces.get(stored or "", self.default)
+    @staticmethod
+    def _key(name: str, channel: str) -> str:
+        return f"{name}.{channel}" if channel in OWN_CHANNELS else name
 
-    def activate(self, identifier: str) -> Workspace:
+    def _read(self, key: str) -> str | None:
+        return self.state.get(key) if self.state else self._memory.get(key)
+
+    def _write(self, key: str, value: str) -> None:
+        if self.state:
+            self.state.set(key, value)
+        else:
+            self._memory[key] = value
+
+    def active(self, channel: str = "ui") -> Workspace:
+        return self._workspaces.get(self._read(self._key(ACTIVE_KEY, channel)) or "", self.default)
+
+    def activate(self, identifier: str, channel: str = "ui", *, chosen: bool | None = True) -> Workspace:
+        """`chosen`: foi o usuário (True) ou o NICKEL (False); None não muda isso."""
         workspace = self.get(identifier)
         if workspace is None:
             raise KeyError(identifier)
-        if self.state:
-            self.state.set(ACTIVE_KEY, workspace.id)
-        else:
-            self._memory_active = workspace.id
+        self._write(self._key(ACTIVE_KEY, channel), workspace.id)
+        if chosen is not None:
+            self._write(self._key(CHOSEN, channel), "1" if chosen else "0")
         return workspace
 
-    # -- roteamento
-    def resolve(self, text: str) -> Resolution:
+    def ongoing(self, channel: str) -> Workspace | None:
+        """O ativo, se ainda vale para um pedido sem assunto claro: escolhido pelo usuário ou usado há pouco."""
+        key = self._key(ACTIVE_KEY, channel)
+        if self._read(self._key(CHOSEN, channel)) != "0":
+            return self.active(channel) if self._read(key) else None
+        age = self.state.age(key) if self.state else 0
+        return self.active(channel) if age is not None and age < FOLLOW_UP_SECONDS else None
+
+    # -- comandos
+    def resolve(self, text: str, channel: str = "ui") -> Resolution:
+        """Trata `/ws` e `/nome`. O resto fica no workspace ativo; quem escolhe por assunto é `routing.Router`."""
         self.refresh()
-        active = self.active()
+        active = self.active(channel)
         stripped = text.strip()
         match = re.match(r"^/(\S+)(?:\s+(.*))?$", stripped, re.DOTALL)
         if match:
@@ -331,44 +367,24 @@ class WorkspaceManager:
                 target = self.get(name)
                 if target is None:
                     return Resolution(active, "", command="unknown", target=name)
-                return self._switch(active, target, remainder.strip())
+                return self._switch(active, target, remainder.strip(), channel)
             target = self.get(command)
             if target is not None:
-                return self._switch(active, target, rest)
+                return self._switch(active, target, rest, channel)
             # "/qualquer-coisa" que não é workspace segue como mensagem normal
-        if self.auto_route:
-            guess = self._guess(stripped)
-            if guess is not None and guess.id != active.id:
-                self.activate(guess.id)
-                return Resolution(guess, stripped, switched=True, auto=True)
         return Resolution(active, stripped)
 
-    def _switch(self, previous: Workspace, target: Workspace, text: str) -> Resolution:
-        self.activate(target.id)
-        return Resolution(target, text, command="switch", switched=target.id != previous.id)
-
-    def _guess(self, text: str) -> Workspace | None:
-        haystack = normalize(text)
-        scores: list[tuple[int, Workspace]] = []
-        for workspace in self._workspaces.values():
-            hits = 0
-            for keyword in workspace.keywords:
-                needle = normalize(keyword).strip()
-                if needle and re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", haystack):
-                    hits += 1
-            if hits:
-                scores.append((hits, workspace))
-        if not scores:
-            return None
-        scores.sort(key=lambda item: item[0], reverse=True)
-        best, workspace = scores[0]
-        if best < self.auto_threshold or (len(scores) > 1 and scores[1][0] == best):
-            return None
-        return workspace
+    def _switch(self, previous: Workspace, target: Workspace, text: str, channel: str) -> Resolution:
+        self.activate(target.id, channel)
+        return Resolution(target, text, command="switch", switched=target.id != previous.id, reason="command")
 
     # -- texto para os canais
-    def describe(self) -> str:
-        active = self.active()
+    def label(self, workspace: Workspace | None) -> str:
+        """Nome para identificar uma resposta fora da tela; vazio quando só existe um workspace."""
+        return workspace.name if workspace is not None and len(self._workspaces) > 1 else ""
+
+    def describe(self, channel: str = "ui") -> str:
+        active = self.active(channel)
         lines = ["Workspaces:"]
         for workspace in self._workspaces.values():
             marker = " (ativo)" if workspace.id == active.id else ""
@@ -376,5 +392,8 @@ class WorkspaceManager:
             commands = ", ".join(f"/{name}" for name in names)
             summary = f" — {workspace.description}" if workspace.description else ""
             lines.append(f"- {workspace.name}{marker}: {commands}{summary}")
-        lines.append("Use /<nome> para trocar ou /<nome> mensagem para falar direto com um deles.")
+        if self.auto_route:
+            lines.append("Eu escolho pelo assunto de cada pedido. Para escolher você: /<nome> mensagem.")
+        else:
+            lines.append("Use /<nome> para trocar ou /<nome> mensagem para falar direto com um deles.")
         return "\n".join(lines)

@@ -30,7 +30,7 @@ class Outbound:
             delivered = await desktop_notify("NICKEL", text, url) or delivered
         if delivered and record:
             self.services.conversations.add(
-                "assistant", text, channel=channel, conversation=self.services.active_conversation()
+                "assistant", text, channel=channel, conversation=self.services.notice_conversation()
             )
         self.services.audit.record("outbound", channel, "ok" if delivered else "undelivered", {"text": text})
         return delivered

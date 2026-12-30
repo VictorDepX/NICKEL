@@ -37,7 +37,7 @@ CATALOG: dict[str, EventSpec] = dict(
         _spec("tool", "Execução de ferramentas pelo agente.", ("start", "ok", "error"), ("arguments", "summary", "detail"), "nickel/core/agent.py"),
         _spec("llm", "Chamadas ao modelo de linguagem.", ("start", "done", "error"), ("step", "model", "backend", "requested_backend", "think", "duration_ms", "prompt_tokens", "completion_tokens", "tokens_per_second", "tool_calls", "stopped", "detail"), "nickel/core/agent.py"),
         _spec("turn", "Ciclo completo de um turno de conversa; `queued` = esperando outro turno terminar.", ("queued", "start", "done", "error"), ("channel", "workspace", "chat", "text", "chars", "duration_ms", "steps", "reply_chars", "detail"), "nickel/core/agent.py"),
-        _spec("route", "Resolução da rota (workspace/skill) de um turno.", ("resolved",), ("command", "workspace", "switched", "auto"), "nickel/core/agent.py"),
+        _spec("route", "Resolução da rota (workspace/skill) de um turno.", ("resolved",), ("command", "workspace", "switched", "reason"), "nickel/core/agent.py"),
         _spec("prompt", "Montagem do prompt enviado ao modelo.", ("built",), ("messages", "history", "tools", "system_chars", "est_tokens", "memories", "memories_total", "files"), "nickel/core/agent.py"),
         _spec("reasoning", "Raciocínio do modelo (parcial e final) e o início da resposta.", ("progress", "answering", "final"), ("step", "chars", "tokens_est", "headline", "tail", "content_chars", "text", "conclusion", "tools_mentioned"), "nickel/core/reasoning.py"),
         _spec("voice", "Estados do pipeline de voz.", ("listening", "transcribing", "thinking", "speaking", "idle", "error"), ("chars", "detail"), "nickel/channels/voice.py"),

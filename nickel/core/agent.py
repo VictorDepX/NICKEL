@@ -20,6 +20,7 @@ from nickel.core.llama_runtime import LlamaError
 from nickel.core.llm import LLMError, LLMReply
 from nickel.core.persona import build_system_prompt, memory_block, now_stamp
 from nickel.core.reasoning import ReasoningTracker
+from nickel.core.routing import Router
 from nickel.core.skills import ToolContext, ToolRegistry, ToolResult, validate_arguments
 from nickel.core.stores import MAIN_CONVERSATION, PendingAction, StoredMessage
 from nickel.core.tokens import estimate_tokens
@@ -198,7 +199,9 @@ class Turn:
     last_audio_path: Path | None = None
     think: bool | None = None  # sobrescreve `think` nas opções do LLM quando definido
     chat: str | None = None  # conversa avulsa da GUI; None = a contínua da área ativa
+    workspace: str | None = None  # escolhido pelo usuário para este pedido; None = o NICKEL escolhe
     replaces: int | None = None  # mensagem do usuário refeita: ela e as seguintes saem do histórico
+    replaces_in: str | None = None  # conversa dela; refazer pode mandar a pergunta para outro workspace
     on_text: Callable[[str, str], None] | None = None  # ("delta", texto) | ("reset", ""): a resposta ao vivo
 
 
@@ -273,6 +276,8 @@ class AgentReply:
     tools: list[dict[str, Any]] = field(default_factory=list)
     stopped: bool = False
     failed: bool = False  # o modelo não ligou ou não respondeu; `text` diz o motivo
+    workspace: Workspace | None = None  # quem respondeu; None em comandos e avisos
+    switched: bool = False  # não é o mesmo da resposta anterior
 
 
 STOPPED = "(interrompido)"
@@ -298,6 +303,7 @@ class Agent:
     def __init__(self, services: "Services", registry: ToolRegistry) -> None:
         self.services = services
         self.registry = registry
+        self.router = Router(services)
         self._lock = asyncio.Lock()
         self._stops: dict[str, asyncio.Event] = {}  # run_id → pedido de parar
         self._chats: dict[str, str | None] = {}  # run_id → conversa avulsa do turno
@@ -368,12 +374,17 @@ class Agent:
         results: list[ToolResult] = []
 
         async def body(_stats: _TurnStats) -> AgentReply:
-            ctx = self._context(channel, str(arguments.get("content") or ""), workspace=self.services.workspaces.active())
+            ctx = self._context(channel, str(arguments.get("content") or ""), workspace=self._outside_workspace())
             results.append(await self._run_tool(name, ctx, arguments))
             return AgentReply(text=results[0].summary)
 
         await self._traced(channel, "", body)
         return results[0]
+
+    def _outside_workspace(self) -> Workspace:
+        """Para chamadas de fora da conversa (MCP): o que o NICKEL escolheu para outro pedido não vale para elas."""
+        manager = self.services.workspaces
+        return manager.default if manager.auto_route else manager.active()
 
     # ---------------------------------------------------------------- trabalho nas pastas
     async def work(self, name: str, text: str, body: Callable[[str], Awaitable[AgentReply]]) -> AgentReply:
@@ -465,18 +476,18 @@ class Agent:
         return pending.conversation if pending and pending.conversation != MAIN_CONVERSATION else None
 
     async def _handle(self, turn: Turn, stats: _TurnStats) -> AgentReply:
-        route = self._route(turn)
+        route = await self._route(turn)
         workspace = route.workspace
         self.services.audit.record(
             "route",
             workspace.id,
             "resolved",
-            {"command": route.command, "workspace": workspace.id, "switched": route.switched, "auto": route.auto},
+            {"command": route.command, "workspace": workspace.id, "switched": route.switched, "reason": route.reason},
         )
         if route.command_only:
             if route.switched:
                 self._drop_pending(channel=turn.channel)
-            return AgentReply(text=self._command_text(route))
+            return AgentReply(text=self._command_text(route, turn.channel))
         if route.command == "switch":
             llm_text = route.text if turn.llm_text in (None, turn.text) else turn.llm_text
             turn = replace(turn, text=route.text, llm_text=None if turn.llm_text is None else llm_text)
@@ -486,15 +497,18 @@ class Agent:
         store = self.services.conversations
         conversation = turn.chat or workspace.conversation
         if turn.replaces is not None:
-            store.hide_from(turn.replaces, conversation)
+            store.hide_from(turn.replaces, turn.replaces_in or conversation)
         limit = workspace.history or self.services.settings.agent_history_messages
         history = stable_window(store.recent(limit, conversation), store.count(conversation), limit)
+        if turn.chat and not store.count(conversation) and not (store.get(turn.chat) or {}).get("fixed"):
+            store.file(turn.chat, workspace.id)  # o primeiro pedido diz onde a conversa fica arquivada
         store.add(
             "user",
             turn.llm_text or turn.text,
             channel=turn.channel,
             attachments=turn.attachments,
             conversation=conversation,
+            workspace=workspace.id,
         )
 
         pending = self.services.pending.current(turn.chat or MAIN_CONVERSATION)
@@ -512,24 +526,55 @@ class Agent:
             self.services.audit.record("confirmation", pending.tool, "dropped", {"id": pending.id})
 
         reply = await self._run_llm(turn, history, workspace, stats)
-        if route.auto:
-            reply.text = f"↪ {workspace.name}\n{reply.text}"
+        reply.switched = route.switched
         return self._finish(reply, turn.channel, workspace, turn.chat)
 
-    def _route(self, turn: Turn) -> Resolution:
-        """Uma conversa avulsa fica na área em que nasceu, sem comandos de troca."""
-        if turn.chat is None:
-            return self.services.workspaces.resolve(turn.text)
-        self.services.workspaces.refresh()
-        row = self.services.conversations.get(turn.chat) or {}
-        workspace = self.services.workspaces.get(row.get("workspace") or "") or self.services.workspaces.default
-        return Resolution(workspace, turn.text)
+    async def _route(self, turn: Turn) -> Resolution:
+        """Workspace deste pedido: o que o usuário escolheu ou, sem escolha, o do assunto."""
+        manager = self.services.workspaces
+        manager.refresh()
+        previous = self._place(turn.chat, turn.channel)
+        picked = manager.get(turn.workspace) if turn.workspace else None
+        if picked is not None:
+            route = Resolution(picked, turn.text, reason="chosen")
+        elif turn.chat is None:
+            route = manager.resolve(turn.text, turn.channel)
+            if route.command:
+                return route
+        else:
+            route = Resolution(previous, turn.text, reason="chosen" if self._fixed(turn.chat) else "active")
+        if picked is None and manager.auto_route and not self._fixed(turn.chat) and not self._answers_pending(turn):
+            fresh = turn.chat is not None and not self.services.conversations.count(turn.chat)
+            current = manager.ongoing(turn.channel) if turn.chat is None else None if fresh else previous
+            choice = await self.router.pick(turn.text, current)
+            route = Resolution(choice.workspace, turn.text, reason=choice.reason)
+        route.switched = route.workspace.id != previous.id
+        if turn.chat is None:  # também sem troca: marca que a conversa continua viva
+            by_user = None if route.reason in {"active", "kept"} or not route.switched else picked is not None
+            manager.activate(route.workspace.id, turn.channel, chosen=by_user)
+        return route
+
+    def _fixed(self, chat: str | None) -> bool:
+        return bool(chat and (self.services.conversations.get(chat) or {}).get("fixed"))
+
+    def _answers_pending(self, turn: Turn) -> bool:
+        """Um "sim" para a ação pendente não é um assunto novo."""
+        return bool(self.services.pending.current(turn.chat or MAIN_CONVERSATION)) and classify_confirmation(turn.text) is not None
+
+    def _place(self, chat: str | None, channel: str) -> Workspace:
+        """Workspace em uso: o da última mensagem da conversa avulsa ou, na contínua, o ativo do canal."""
+        manager, store = self.services.workspaces, self.services.conversations
+        if chat is None:
+            return manager.active(channel)
+        row = store.get(chat) or {}
+        last = store.recent(1, chat)
+        used = last[0].workspace if last and not row.get("fixed") else None
+        return manager.get(used or "") or manager.get(row.get("workspace") or "") or manager.default
 
     def _pending_place(self, pending: PendingAction) -> tuple[Workspace, str | None]:
         """Área e conversa avulsa (se houver) em que a ação foi pedida."""
-        if pending.conversation == MAIN_CONVERSATION:
-            return self.services.workspaces.active(), None
-        return self._route(Turn(channel="ui", text="", chat=pending.conversation)).workspace, pending.conversation
+        chat = None if pending.conversation == MAIN_CONVERSATION else pending.conversation
+        return self._place(chat, pending.channel), chat
 
     async def _confirm(self, action_id: str, channel: str) -> AgentReply:
         pending = self.services.pending.get(action_id)
@@ -560,7 +605,7 @@ class Agent:
                 "turn",
                 channel,
                 "start",
-                {"channel": channel, "workspace": self.services.workspaces.active().id, "chars": len(text)}
+                {"channel": channel, "workspace": self._place(chat, channel).id, "chars": len(text)}
                 | ({"text": text[:QUESTION_KEPT]} if text else {})
                 | ({"chat": chat} if chat else {}),
             )
@@ -585,12 +630,12 @@ class Agent:
                 )
             return reply
 
-    def _command_text(self, route: Resolution) -> str:
+    def _command_text(self, route: Resolution, channel: str) -> str:
         manager = self.services.workspaces
         if route.command == "list":
-            return manager.describe()
+            return manager.describe(channel)
         if route.command == "unknown":
-            return f"Não existe o workspace '{route.target}'.\n{manager.describe()}"
+            return f"Não existe o workspace '{route.target}'.\n{manager.describe(channel)}"
         description = f" {route.workspace.description}" if route.workspace.description else ""
         return f"Workspace ativo: {route.workspace.name}.{description}"
 
@@ -607,8 +652,14 @@ class Agent:
         if reply.pending_action_id:
             attachments.append({"type": "pending", "id": reply.pending_action_id})
         self.services.conversations.add(
-            "assistant", reply.text, channel=channel, attachments=attachments, conversation=chat or workspace.conversation
+            "assistant",
+            reply.text,
+            channel=channel,
+            attachments=attachments,
+            conversation=chat or workspace.conversation,
+            workspace=workspace.id,
         )
+        reply.workspace = workspace
         return reply
 
     def _context(

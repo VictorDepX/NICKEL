@@ -214,6 +214,11 @@ class Database:
         cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(messages)").fetchall()}
         if "hidden" not in cols:  # versões trocadas por "Repetir" ou "Editar": saem da tela e do contexto
             self._conn.execute("ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+        if "workspace" not in cols:  # quem respondeu; nas antigas, vale o workspace da conversa
+            self._conn.execute("ALTER TABLE messages ADD COLUMN workspace TEXT")
+        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(conversations)").fetchall()}
+        if "fixed" not in cols:  # 1 = o workspace foi escolhido pelo usuário
+            self._conn.execute("ALTER TABLE conversations ADD COLUMN fixed INTEGER NOT NULL DEFAULT 0")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_run ON audit(run_id)")
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> int:

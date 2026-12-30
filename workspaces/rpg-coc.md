@@ -2,7 +2,26 @@
 name: RPG CoC
 description: Guardião de Chamado de Cthulhu 7e (cenas, regras e anotações de sessão)
 aliases: [rpg, coc, cthulhu]
-keywords: [investigador, sanidade, guardião, cthulhu, mythos, perícia]
+keywords: [investigador, investigadores, sanidade, guardião, cthulhu, mythos, perícia, sessão, campanha, rpg]
+examples:
+  - descreva a cena no porão da mansão
+  - descreva o monstro saindo da água
+  - descreva o som e o cheiro da caverna
+  - narre a chegada dos investigadores à cidade
+  - qual teste de perícia o investigador faz?
+  - dificuldade de um teste de Biblioteca
+  - o jogador falhou no teste, e agora?
+  - quanto de Sanidade ele perde ao ver a criatura?
+  - rolagem de loucura temporária
+  - quantos pontos de vida tem esta criatura?
+  - como funciona o combate em Chamado de Cthulhu?
+  - crie um personagem não jogador para a sessão
+  - crie um vilão para a história da mesa
+  - invente um culto secreto para a campanha
+  - um gancho para começar a aventura
+  - tabela de encontros aleatórios
+  - prepare as pistas da próxima sessão
+  - resuma o que os jogadores fizeram na última sessão
 tools: [notes_*, memory_list]
 think: false
 temperature: 0.8

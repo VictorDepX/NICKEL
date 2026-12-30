@@ -73,7 +73,7 @@ class Settings:
     llama_min_free_gb: float = 12.0  # com menos RAM livre que isso, não liga o modelo (0 = não confere)
     llama_yield_to: tuple[str, ...] = ("ffmpeg",)  # programas que tiram o modelo da memória (renderização de vídeo)
     llama_mtp: bool = False  # modelo auxiliar que rascunha as próximas palavras; ocupa ~1 GB da placa e da RAM
-    llama_prompt_cache: bool = True  # guarda em disco as instruções já lidas (data/prompt-cache, até ~3 GB)
+    llama_prompt_cache: bool = True  # guarda em disco as instruções já lidas (data/prompt-cache, até ~6 GB)
     llama_start_command: str | None = None  # substitui scripts/windows/start-llama.ps1
     agent_max_steps: int = 6
     agent_history_messages: int = 16
@@ -87,7 +87,7 @@ class Settings:
     # Workspaces (perfis de trabalho sobre o mesmo modelo)
     workspaces_dir: Path = Path("workspaces")
     workspace_default: str = "geral"
-    workspace_auto_route: bool = False
+    workspace_auto_route: bool = True  # escolhe o workspace pelo assunto do pedido
     workspace_auto_threshold: int = 2
 
     # Segredos

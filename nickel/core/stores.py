@@ -8,7 +8,7 @@ import logging
 import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -35,6 +35,7 @@ class StoredMessage:
     content: str
     attachments: list[dict[str, Any]] = field(default_factory=list)
     created_at: str = ""
+    workspace: str | None = None  # quem respondeu; None nas mensagens de antes de dezembro de 2026
 
 
 def title_from(text: str) -> str:
@@ -53,6 +54,7 @@ def _message(row: dict[str, Any]) -> StoredMessage:
         content=row["content"],
         attachments=json.loads(row["attachments"] or "[]"),
         created_at=row["created_at"],
+        workspace=row["workspace"],
     )
 
 
@@ -60,7 +62,8 @@ class ConversationStore:
     """Mensagens e conversas.
 
     Cada área tem uma conversa contínua (`Workspace.conversation`), usada por WhatsApp, voz e lembretes, que
-    não aparece em `conversations`. As conversas avulsas, criadas na GUI, têm uma linha lá.
+    não aparece em `conversations`. As conversas avulsas, criadas na GUI, têm uma linha lá: `workspace` é onde ela
+    está arquivada, e `fixed` diz que foi o usuário quem escolheu (aí todos os pedidos dela usam esse workspace).
     As temporárias existem só na memória: as mensagens nunca chegam ao banco, e tudo some ao fechar.
     """
 
@@ -75,12 +78,12 @@ class ConversationStore:
     def is_temporary(conversation: str | None) -> bool:
         return bool(conversation) and conversation.startswith(TEMPORARY)
 
-    def create_temporary(self, workspace: str) -> dict[str, Any]:
+    def create_temporary(self, workspace: str, *, fixed: bool = False) -> dict[str, Any]:
         limit = iso(utcnow() - TEMPORARY_AGE)
         for old in [key for key, (row, _) in self._temporary.items() if row["updated_at"] < limit]:
             self.delete(old)
         now = iso(utcnow())
-        row = {"id": f"{TEMPORARY}{uuid.uuid4().hex[:12]}", "workspace": workspace, "title": "Conversa temporária", "created_at": now, "updated_at": now}
+        row = {"id": f"{TEMPORARY}{uuid.uuid4().hex[:12]}", "workspace": workspace, "title": "Conversa temporária", "created_at": now, "updated_at": now, "fixed": int(fixed)}
         self._temporary[row["id"]] = (row, [])
         return row
 
@@ -102,6 +105,7 @@ class ConversationStore:
         channel: str,
         attachments: list[dict[str, Any]] | None = None,
         conversation: str = MAIN_CONVERSATION,
+        workspace: str | None = None,
     ) -> int:
         now = iso(utcnow())
         if self.is_temporary(conversation):
@@ -110,12 +114,12 @@ class ConversationStore:
             row, messages = self._temporary[conversation]
             self._temporary_id += 1
             row["updated_at"] = now
-            messages.append(StoredMessage(self._temporary_id, channel, role, content, list(attachments or []), now))
+            messages.append(StoredMessage(self._temporary_id, channel, role, content, list(attachments or []), now, workspace))
             return self._temporary_id
         message_id = self.db.execute(
-            "INSERT INTO messages (conversation, channel, role, content, attachments, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (conversation, channel, role, content, dumps(attachments or []), now),
+            "INSERT INTO messages (conversation, channel, role, content, attachments, created_at, workspace)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (conversation, channel, role, content, dumps(attachments or []), now, workspace),
         )
         title = title_from(content) if role == "user" else ""
         self.db.execute(
@@ -166,11 +170,11 @@ class ConversationStore:
         )
 
     # -- conversas avulsas
-    def create(self, workspace: str, title: str = "") -> dict[str, Any]:
+    def create(self, workspace: str, title: str = "", *, fixed: bool = False) -> dict[str, Any]:
         now = iso(utcnow())
-        row = {"id": f"c-{uuid.uuid4().hex[:12]}", "workspace": workspace, "title": title, "created_at": now, "updated_at": now}
+        row = {"id": f"c-{uuid.uuid4().hex[:12]}", "workspace": workspace, "title": title, "created_at": now, "updated_at": now, "fixed": int(fixed)}
         self.db.execute(
-            "INSERT INTO conversations (id, workspace, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO conversations (id, workspace, title, created_at, updated_at, fixed) VALUES (?, ?, ?, ?, ?, ?)",
             tuple(row.values()),
         )
         return row
@@ -180,11 +184,31 @@ class ConversationStore:
             return self._temporary[conversation][0] if conversation in self._temporary else None
         return self.db.query_one("SELECT * FROM conversations WHERE id = ?", (conversation,))
 
-    def list(self, workspace: str, limit: int = 200) -> list[dict[str, Any]]:
+    def list(self, workspace: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        """As arquivadas em `workspace`, ou de todos."""
         return self.db.query(
-            "SELECT * FROM conversations WHERE workspace = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?",
-            (workspace, limit),
+            "SELECT * FROM conversations WHERE ? IS NULL OR workspace = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+            (workspace, workspace, limit),
         )
+
+    def file(self, conversation: str, workspace: str | None = None, *, fixed: bool | None = None) -> bool:
+        """Arquiva a conversa em outro workspace e/ou muda quem escolhe por ela."""
+        if self.is_temporary(conversation):
+            if conversation not in self._temporary:
+                return False
+            row = self._temporary[conversation][0]
+            row.update({key: value for key, value in (("workspace", workspace), ("fixed", fixed)) if value is not None})
+            return True
+        return bool(
+            self.db.delete(
+                "UPDATE conversations SET workspace = COALESCE(?, workspace), fixed = COALESCE(?, fixed) WHERE id = ?",
+                (workspace, None if fixed is None else int(fixed), conversation),
+            )
+        )
+
+    def filed(self) -> dict[str, int]:
+        """Quantas conversas avulsas há em cada workspace."""
+        return {row["workspace"]: row["n"] for row in self.db.query("SELECT workspace, COUNT(*) AS n FROM conversations GROUP BY workspace")}
 
     def rename(self, conversation: str, title: str) -> bool:
         return bool(self.db.delete("UPDATE conversations SET title = ? WHERE id = ?", (title.strip(), conversation)))
@@ -510,6 +534,11 @@ class StateStore:
     def get(self, key: str, default: str | None = None) -> str | None:
         row = self.db.query_one("SELECT value FROM state WHERE key = ?", (key,))
         return row["value"] if row else default
+
+    def age(self, key: str) -> float | None:
+        """Segundos desde a última gravação de `key`."""
+        row = self.db.query_one("SELECT updated_at FROM state WHERE key = ?", (key,))
+        return (utcnow() - datetime.fromisoformat(row["updated_at"])).total_seconds() if row else None
 
     def set(self, key: str, value: str) -> None:
         self.db.execute(
