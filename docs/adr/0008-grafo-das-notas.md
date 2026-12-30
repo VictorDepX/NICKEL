@@ -30,6 +30,18 @@ Montagem no PC: ~6,5 s para o vault inteiro, em segundo plano e só quando uma n
 - **Vizinhas vão como uma linha cada**, não como trechos: o modelo abre com `notes_read` a que interessar.
 - **Versão fixa** (`graphifyy==0.9.138`). O projeto publica quase todo dia; ao subir, rode `tests/test_graph.py`.
 
+## Entrega ao modelo (30/12)
+
+O teste com o Gemma mostrou que a nota certa chegava, mas só um pedaço dela: as notas são curtas, cheias de títulos, e o índice corta em cada um. Desde então:
+
+- **Nota de até 1.600 caracteres vai inteira**, uma vez por turno; nas longas, o trecho e as seções seguintes.
+- **A primeira busca do turno junta a pergunta do usuário** às palavras-chave do modelo, que perdem parte do pedido. Fundir duas buscas separadas foi pior (14 a 15 de 18, contra 17) e ficou de fora.
+- **O prompt pede para conferir cada parte da pergunta** antes de responder e dizer o que não achou.
+
+Respostas completas e certas do Gemma, lidas uma a uma: nas 10 perguntas que originaram a mudança, de 7 para 8 (uma que era certa voltou incompleta); em 9 novas, de 7 para 8. Tempo parecido (~23 s contra ~22 s), porque ele abre menos notas depois da busca.
+
+As tabelas acima usam a pergunta inteira como consulta. Com as consultas que o Gemma escreve, os fatos necessários chegam em 15 de 18 casos; sem os modelos e as listas de nomes do vault (`OBSIDIAN_SEARCH_EXCLUDE`), em 16.
+
 ## Fora desta etapa
 
 - **Projetos de código.** O Graphify também lê código, e o mesmo grafo pode alimentar a tela de pastas conectadas.

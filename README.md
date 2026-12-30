@@ -160,7 +160,7 @@ pytest                              # agente, ferramentas, API
 cd web && npm install && npm test   # interface
 ```
 
-São 820 testes, sem GPU nem rede. Python com FastAPI e SQLite no servidor; React 19, Vite, Tailwind e shadcn/ui na interface.
+São 824 testes, sem GPU nem rede. Python com FastAPI e SQLite no servidor; React 19, Vite, Tailwind e shadcn/ui na interface.
 
 ## Licença
 
