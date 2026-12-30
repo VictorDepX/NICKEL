@@ -17,7 +17,7 @@ Restrições do hardware:
 
 1. **"Agente de projeto" é um perfil, não um modelo.** Um `Workspace` agrupa instruções, ferramentas permitidas, pasta de notas, parâmetros de geração, histórico próprio e backend. Todos os workspaces usam o mesmo modelo carregado.
 2. **Modelo local:** `Qwen3.6-35B-A3B` (MoE, ~3B ativos), quantização `IQ4_XS` (~17,7 GB), servido por `llama-server` (llama.cpp, backend Vulkan) com `--n-cpu-moe`. O NICKEL fala com ele pelo provider `llamacpp` (API `/v1/chat/completions`).
-3. **Roteamento:** comando explícito (`/rpg texto`, `/ws`), workspace ativo persistente e, opcionalmente, palavras-chave. Roteamento por embeddings fica para depois.
+3. **Roteamento:** comando explícito (`/rpg texto`, `/ws`), workspace ativo persistente e, opcionalmente, palavras-chave. Roteamento por embeddings: [ADR 0010](0010-workspace-por-pedido.md).
 4. **Backend por workspace:** `local` (padrão) ou `cloud` (RunPod, ADR-0002). Workspaces que exigem mais raciocínio podem apontar para o 27B na nuvem.
 5. **Arquivos de workspace em Markdown** com frontmatter, editáveis no Obsidian.
 

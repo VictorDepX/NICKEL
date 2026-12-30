@@ -1,13 +1,13 @@
-import { Link, useLocation, useNavigate } from "react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation } from "react-router";
 import { Bell, Brain, CalendarClock, Folder, Home, Activity, MessageSquare, PanelLeft, Plug, Settings2, type LucideIcon } from "lucide-react";
-import { activateWorkspace } from "@/lib/api";
 import { useAppState } from "@/hooks/use-app-state";
-import { useFolders, useReminders, useWorkspaces, WORKSPACES_KEY, REMINDERS_KEY } from "@/hooks/use-shell-data";
+import { useFolders, useReminders, useWorkspaces } from "@/hooks/use-shell-data";
 import { Button } from "@/components/ui/button";
 import { MODEL_STATE } from "@/components/model-control";
 import { ConversationList } from "@/components/conversation-list";
 import { StatusDot } from "@/components/status-dot";
+import { WorkspaceDot } from "@/components/workspace-tag";
+import { workspacePath } from "@/lib/conversa-prefs";
 import {
   Sidebar,
   SidebarContent,
@@ -40,17 +40,6 @@ const NAV: NavEntry[] = [
   { to: "/configuracoes", label: "Configurações", icon: Settings2 },
 ];
 
-const FIXED_SWATCHES: Record<string, string> = {
-  geral: "var(--ice)",
-  "rpg-coc": "var(--phase-tool)",
-  codigo: "var(--phase-thinking)",
-};
-const CYCLE = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
-
-export function swatchColor(id: string, index: number): string {
-  return FIXED_SWATCHES[id] ?? CYCLE[index % CYCLE.length];
-}
-
 const itemClass =
   "h-auto min-h-11 gap-[11px] md:min-h-10 rounded-[10px] px-3 py-0 text-muted-foreground hover:bg-muted hover:text-foreground " +
   "data-[active=true]:bg-sidebar-accent data-[active=true]:font-normal data-[active=true]:text-foreground " +
@@ -63,24 +52,12 @@ function isActive(pathname: string, to: string): boolean {
 
 export function AppSidebar() {
   const { pathname } = useLocation();
-  const navigate = useNavigate();
   const { toggleSidebar, setOpenMobile } = useSidebar();
-  const queryClient = useQueryClient();
   const { data: appState } = useAppState();
   const { data: reminders } = useReminders();
   const { data: workspaces } = useWorkspaces();
   const { data: folders } = useFolders();
   const folderSign = folders?.some((f) => f.status === "working") ? "working" : folders?.some((f) => f.status === "proposal") ? "proposal" : null;
-
-  const activate = useMutation({
-    mutationFn: activateWorkspace,
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: WORKSPACES_KEY });
-      void queryClient.invalidateQueries({ queryKey: ["state"] });
-      void queryClient.invalidateQueries({ queryKey: REMINDERS_KEY });
-      void queryClient.invalidateQueries({ queryKey: ["messages"] });
-    },
-  });
 
   const badConnectors = appState?.connectors.filter((c) => c.level === "bad").length ?? 0;
   const reminderCount = reminders?.length ?? 0;
@@ -144,38 +121,30 @@ export function AppSidebar() {
           })}
         </SidebarMenu>
 
-        <ConversationList workspace={workspaces?.active} />
+        <ConversationList />
 
         <SidebarGroup className="mt-5 p-0">
           <SidebarGroupLabel className="h-auto px-3 pb-2 text-[11px] font-normal tracking-[0.12em] text-subtle-foreground uppercase">
             Workspaces
           </SidebarGroupLabel>
           <SidebarMenu className="gap-1" aria-label="Workspaces">
-            {workspaces?.items.map((ws, index) => {
-              const active = ws.id === workspaces.active;
+            {workspaces?.items.map((ws) => {
+              const active = pathname === workspacePath(ws.id);
               return (
                 <SidebarMenuItem key={ws.id}>
-                  <SidebarMenuButton
-                    isActive={active}
-                    tooltip={ws.name}
-                    className={itemClass}
-                    aria-pressed={active}
-                    disabled={activate.isPending}
-                    onClick={() => {
-                      if (!active) activate.mutate(ws.id);
-                      if (!active && pathname.startsWith("/conversa/")) navigate("/conversa"); // a aberta é de outra área
-                      setOpenMobile(false);
-                    }}
-                  >
-                    <span
-                      className="size-2 shrink-0 rounded-[3px]"
-                      style={{ background: swatchColor(ws.id, index), marginInline: "5px" }}
-                      aria-hidden="true"
-                    />
-                    <span className="flex-1">{ws.name}</span>
-                    {active ? (
-                      <span className="text-[11.5px] text-subtle-foreground group-data-[collapsible=icon]:hidden">ativo</span>
-                    ) : null}
+                  <SidebarMenuButton asChild isActive={active} tooltip={ws.name} className={itemClass}>
+                    <Link to={workspacePath(ws.id)} aria-current={active ? "page" : undefined} onClick={() => setOpenMobile(false)}>
+                      <WorkspaceDot id={ws.id} className="mx-[5px]" />
+                      <span className="flex-1">{ws.name}</span>
+                      {ws.conversations ? (
+                        <span
+                          className="text-[11.5px] text-subtle-foreground group-data-[collapsible=icon]:hidden"
+                          aria-label={`${ws.conversations} ${ws.conversations === 1 ? "conversa" : "conversas"}`}
+                        >
+                          {ws.conversations}
+                        </span>
+                      ) : null}
+                    </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               );

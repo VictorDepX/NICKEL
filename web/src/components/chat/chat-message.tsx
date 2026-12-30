@@ -1,7 +1,11 @@
 import { useState } from "react";
-import { CopyIcon, PencilIcon, RefreshCwIcon, Volume2Icon } from "lucide-react";
+import { ChevronDownIcon, CopyIcon, PencilIcon, RefreshCwIcon, Volume2Icon } from "lucide-react";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { SentFile, type SentFileData } from "@/components/chat/file-chips";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { WorkspaceTag, useWorkspaceLook } from "@/components/workspace-tag";
+import { useWorkspaces } from "@/hooks/use-shell-data";
 import type { MessageAttachment } from "@/lib/api";
 import { messageTime } from "@/lib/chat-turn";
 import { formatDuration, num } from "@/lib/monitor-core";
@@ -16,6 +20,7 @@ export interface ChatMessageData {
   channel?: string;
   created_at: string;
   attachments?: MessageAttachment[];
+  workspace?: string | null;
 }
 
 interface ChatMessageProps {
@@ -28,6 +33,8 @@ interface ChatMessageProps {
   onCopy?: (text: string) => void;
   /** Só na última resposta: gera outra para a mesma pergunta. */
   onRetry?: () => void;
+  /** Só na última resposta: refaz a pergunta em outro workspace. */
+  onRedoIn?: (workspace: string) => void;
   /** Só na última pergunta: volta com o texto para a caixa. */
   onEdit?: () => void;
   /** O turno atual já mostra os blocos de ferramenta desta resposta. */
@@ -76,8 +83,40 @@ function Photo({ url }: { url: string | undefined }) {
   );
 }
 
+/** Workspace que respondeu. Na última resposta, abre a lista para refazer em outro. */
+function AnsweredBy({ id, onRedoIn }: { id: string; onRedoIn?: (workspace: string) => void }) {
+  const { data } = useWorkspaces();
+  const { name } = useWorkspaceLook(id);
+  const others = data?.items.filter((ws) => ws.id !== id) ?? [];
+  if (!onRedoIn || !others.length) return <WorkspaceTag id={id} className="text-muted-foreground" />;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`Respondido por ${name}. Refazer em outro workspace`}
+          title="Refazer em outro workspace"
+          className="-ml-2 h-11 gap-1.5 px-2 text-xs font-normal text-muted-foreground md:h-8"
+        >
+          <WorkspaceTag id={id} />
+          <ChevronDownIcon className="size-3 opacity-70" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Refazer em</DropdownMenuLabel>
+        {others.map((ws) => (
+          <DropdownMenuItem key={ws.id} onSelect={() => onRedoIn(ws.id)}>
+            <WorkspaceTag id={ws.id} />
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** Uma mensagem da conversa: usuário em balão à direita; NICKEL sem balão, em markdown, com meta e ações. */
-export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = true, onListen, onCopy, onRetry, onEdit, hideTools = false, canSaveFiles = false }: ChatMessageProps) {
+export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = true, onListen, onCopy, onRetry, onRedoIn, onEdit, hideTools = false, canSaveFiles = false }: ChatMessageProps) {
   const system = message.channel === "lembrete" || message.role === "system";
   const from = message.role === "user" && !system ? "user" : "assistant";
   const tools = hideTools ? [] : toolItems(message.attachments);
@@ -129,9 +168,10 @@ export function ChatMessage({ message, durationMs, tokensPerSecond, voiceOn = tr
         </div>
       ) : null}
       <div className={cn("flex flex-wrap items-center gap-1.5 text-xs text-subtle-foreground", from === "user" && "justify-end")}>
+        {from === "assistant" && message.workspace && !system ? <AnsweredBy id={message.workspace} onRedoIn={onRedoIn} /> : null}
         {meta.map((part, i) => (
           <span key={i} className={i === 0 && message.channel ? "font-mono" : undefined}>
-            {i > 0 ? "· " : ""}
+            {i > 0 || (from === "assistant" && message.workspace && !system) ? "· " : ""}
             {part}
           </span>
         ))}

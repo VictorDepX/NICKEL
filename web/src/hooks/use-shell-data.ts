@@ -27,13 +27,9 @@ export function useWorkspaces() {
   return useQuery({ queryKey: WORKSPACES_KEY, queryFn: getWorkspaces });
 }
 
-/** Conversas avulsas da área ativa, da mais recente para a mais antiga. */
-export function useConversations(workspace: string | undefined) {
-  return useQuery({
-    queryKey: [...CONVERSATIONS_KEY, workspace],
-    queryFn: () => getConversations(workspace),
-    enabled: Boolean(workspace),
-  });
+/** Conversas avulsas, da mais recente para a mais antiga: de um workspace ou de todos. */
+export function useConversations(workspace?: string) {
+  return useQuery({ queryKey: [...CONVERSATIONS_KEY, workspace ?? "todas"], queryFn: () => getConversations(workspace) });
 }
 
 export function useRoutines() {

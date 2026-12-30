@@ -62,7 +62,7 @@ beforeEach(() => {
   mocks.events.state = initialState();
   vi.mocked(api.getState).mockResolvedValue(appState([connector("llm", "ok"), connector("whatsapp", "bad")]));
   vi.mocked(api.getMessages).mockResolvedValue([]);
-  vi.mocked(api.getWorkspaces).mockResolvedValue({ active: "geral", items: [] });
+  vi.mocked(api.getWorkspaces).mockResolvedValue({ active: "geral", auto: true, items: [] });
   vi.mocked(api.getPending).mockResolvedValue([]);
   vi.mocked(api.getMissedReminders).mockResolvedValue([]);
   vi.mocked(api.getReminders).mockResolvedValue([]);

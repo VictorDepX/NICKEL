@@ -3,7 +3,7 @@ import { render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type InitialEntry } from "react-router";
 import { SidebarProvider } from "@/components/ui/sidebar";
-import type { AppState, ConnectorItem } from "@/lib/api";
+import type { AppState, ConnectorItem, Workspace } from "@/lib/api";
 
 export function connector(id: string, level: ConnectorItem["level"]): ConnectorItem {
   return { id, name: id, level, detail: "" };
@@ -37,3 +37,7 @@ export function renderWithProviders(ui: ReactElement, route: InitialEntry = "/")
     </QueryClientProvider>,
   );
 }
+
+export const workspaceInfo = (id: string, name: string, over: Partial<Workspace> = {}): Workspace => ({
+  id, name, description: "", aliases: [], backend: null, tools: null, notes_dir: null, instructions: "", conversations: 0, ...over,
+});

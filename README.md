@@ -128,7 +128,7 @@ flowchart LR
 Cada pedido passa pelo agente, que monta o contexto, chama o modelo e executa as ferramentas que ele pedir. E-mail, eventos da agenda, rotinas e memória esperam a sua confirmação. Tudo vira evento na auditoria, que alimenta o Monitor ao vivo.
 
 - **Um modelo grande numa placa pequena.** O Gemma 4 26B é um MoE: parte das camadas fica na RAM e o resto na placa. Se a placa cair no meio de uma resposta, o NICKEL religa o modelo e refaz o pedido.
-- **Áreas de trabalho.** Perfis em Markdown com instruções, ferramentas e pasta de notas próprias, sobre o mesmo modelo. Veja [`workspaces/`](workspaces/README.md).
+- **Workspaces.** Perfis em Markdown com instruções, ferramentas e pasta de notas próprias, sobre o mesmo modelo. O NICKEL escolhe um para cada pedido, diz qual usou e guarda a conversa nele. Veja [`workspaces/`](workspaces/README.md).
 - **Decisões registradas.** Cada escolha de arquitetura tem um [ADR](docs/adr) com as alternativas descartadas.
 
 ### Privacidade
@@ -161,7 +161,7 @@ pytest                              # agente, ferramentas, API
 cd web && npm install && npm test   # interface
 ```
 
-São 908 testes, sem GPU nem rede. Python com FastAPI e SQLite no servidor; React 19, Vite, Tailwind e shadcn/ui na interface.
+São 930 testes, sem GPU nem rede. Python com FastAPI e SQLite no servidor; React 19, Vite, Tailwind e shadcn/ui na interface.
 
 ## Licença
 

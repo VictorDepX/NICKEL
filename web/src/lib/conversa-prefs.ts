@@ -8,6 +8,9 @@ export const MESSAGES_KEY = ["messages"] as const;
 /** Endereço da conversa ainda sem mensagens: ela só é criada no primeiro envio. */
 export const NEW_CHAT = "nova";
 export const chatPath = (id: string | null) => (id ? `/conversa/${id}` : "/conversa");
+/** Conversa nova já com o workspace escolhido. */
+export const newChatIn = (workspace: string) => `${chatPath(NEW_CHAT)}?ws=${encodeURIComponent(workspace)}`;
+export const workspacePath = (id: string) => `/workspaces/${encodeURIComponent(id)}`;
 
 /** Conversas temporárias vivem só na memória do NICKEL; o id diz qual é. */
 export const isTemporary = (id: string | null) => Boolean(id?.startsWith("t-"));

@@ -3,7 +3,7 @@ import { Route, Routes } from "react-router";
 import { beforeEach, expect, test, vi } from "vitest";
 import { StatusLine } from "@/components/chat/status-line";
 import { applyEvent, initialState, type AuditEvent, type MonitorState } from "@/lib/monitor-core";
-import { appState, renderWithProviders } from "@/test-utils";
+import { appState, renderWithProviders, workspaceInfo } from "@/test-utils";
 import Conversa from "./conversa";
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +26,11 @@ vi.mock("@/lib/api", async () => {
     getConversations: vi.fn(),
     createConversation: vi.fn(),
     discardConversation: vi.fn(),
+    moveConversation: vi.fn(),
+    activateWorkspace: vi.fn(),
+    renameConversation: vi.fn(),
+    deleteConversation: vi.fn(),
+    conversationExportUrl: actual.conversationExportUrl,
     getPrompts: vi.fn(),
     stopChat: vi.fn(),
     getWorkspaces: vi.fn(),
@@ -75,11 +80,12 @@ beforeEach(() => {
   vi.mocked(api.sendChat).mockReset();
   vi.mocked(api.getWorkspaces).mockResolvedValue({
     active: "geral",
-    items: [{ id: "geral", name: "Geral", description: "", aliases: [], backend: null, tools: null, notes_dir: null }],
+    auto: true,
+    items: [workspaceInfo("geral", "Geral"), workspaceInfo("codigo", "Código")],
   });
   vi.mocked(api.getPending).mockResolvedValue([]);
   vi.mocked(api.getPreferences).mockResolvedValue({ speak: false });
-  vi.mocked(api.sendChat).mockResolvedValue({ text: "Feito.", pending_action_id: null, links: [] });
+  vi.mocked(api.sendChat).mockResolvedValue({ text: "Feito.", pending_action_id: null, links: [], workspace: "geral" });
   vi.mocked(api.confirmPending).mockResolvedValue({ text: "Lembrete criado para 15:00." });
   vi.mocked(api.cancelPending).mockResolvedValue({ text: "Cancelado: criar lembrete." });
 });
@@ -406,14 +412,14 @@ test("a resposta aparece enquanto é escrita e Parar interrompe", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Parar" }));
   expect(api.stopChat).toHaveBeenCalledWith("r9");
   expect(screen.getByRole("button", { name: "Parar" })).toBeDisabled();
-  finish({ text: "Era uma vez (interrompido)", pending_action_id: null, links: [], stopped: true });
+  finish({ text: "Era uma vez (interrompido)", pending_action_id: null, links: [], workspace: "geral", stopped: true });
   expect(await screen.findByText("Era uma vez (interrompido)")).toBeInTheDocument();
   expect(screen.queryByText("Era uma vez")).toBeNull();
   expect(screen.getByRole("button", { name: "Enviar" })).toBeInTheDocument();
 });
 
 test("conversa nova só é criada no primeiro envio, que segue para ela", async () => {
-  const row = { id: "c-1", workspace: "geral", title: "", created_at: "", updated_at: "" };
+  const row = { id: "c-1", workspace: "geral", fixed: 0, title: "", created_at: "", updated_at: "" };
   vi.mocked(api.createConversation).mockResolvedValue(row);
   chatRoute("/conversa/nova");
   expect(await screen.findByText(/Nova conversa/)).toBeInTheDocument();
@@ -461,7 +467,7 @@ test("Editar devolve a última pergunta à caixa e envia no lugar dela", async (
   vi.mocked(api.getMessages).mockResolvedValue([
     message(1, "user", "primeira"), message(2, "assistant", "a"), message(3, "user", "segunda"), message(4, "assistant", "b"),
   ]);
-  vi.mocked(api.sendChat).mockResolvedValue({ text: "c", pending_action_id: null, links: [] });
+  vi.mocked(api.sendChat).mockResolvedValue({ text: "c", pending_action_id: null, links: [], workspace: "geral" });
   chatRoute("/conversa");
   fireEvent.click(await screen.findByRole("button", { name: "Editar" }));
   expect(screen.getByLabelText("Mensagem para o NICKEL")).toHaveValue("segunda");
@@ -479,7 +485,6 @@ test("turno e confirmação de outra conversa não aparecem nesta", async () => 
   mocks.events.state = applyEvent(applyEvent(initialState(), start), tool);
   vi.mocked(api.getPending).mockResolvedValue([{ ...pendingAction, conversation: "c-2" }]);
   const { unmount } = chatRoute("/conversa/c-1");
-  await screen.findByText(/Geral/);
   await waitFor(() => expect(api.getPending).toHaveBeenCalled());
   expect(screen.queryByText(/web_search/)).toBeNull();
   expect(screen.queryByText(/criar lembrete/)).toBeNull();
@@ -497,7 +502,7 @@ test("depois de refazer uma resposta recém-recebida, a antiga não volta", asyn
   const answer = (text: string, history: api.StoredMessage[]) =>
     vi.mocked(api.sendChat).mockImplementationOnce(async () => {
       vi.mocked(api.getMessages).mockResolvedValue(history);
-      return { text, pending_action_id: null, links: [] };
+      return { text, pending_action_id: null, links: [], workspace: "geral" };
     });
   answer("resposta velha", old);
   typeAndSend("oi");
@@ -556,10 +561,47 @@ test("conversa temporária: é criada como temporária e apagada ao sair", async
   expect(screen.getByText(/Sair desta tela apaga a conversa/)).toBeInTheDocument();
   await waitFor(() => expect(api.getPreferences).toHaveBeenCalled());
   typeAndSend("só aqui");
-  await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith(true));
+  await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith(true, null));
   await waitFor(() => expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ conversation: "t-1", text: "só aqui" }), expect.anything()));
   expect(screen.getByText(/Sair desta tela apaga a conversa/)).toBeInTheDocument();
   expect(api.discardConversation).not.toHaveBeenCalled();
   unmount();
   await waitFor(() => expect(api.discardConversation).toHaveBeenCalledWith("t-1"));
+});
+
+const pick = (trigger: HTMLElement) => fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+
+test("cada resposta diz quem respondeu, e a última pode ser refeita em outro workspace", async () => {
+  vi.mocked(api.getMessages).mockResolvedValue([
+    message(1, "user", "a"), message(2, "assistant", "um", { workspace: "geral" }),
+    message(3, "user", "b"), message(4, "assistant", "dois", { workspace: "geral" }),
+  ]);
+  chatRoute("/conversa");
+  const last = await screen.findByRole("button", { name: /Respondido por Geral/ }); // só a última tem o menu
+  pick(last);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Código" }));
+  await waitFor(() =>
+    expect(api.sendChat).toHaveBeenCalledWith(expect.objectContaining({ text: "", replaceId: 3, workspace: "codigo" }), expect.anything()),
+  );
+});
+
+test("conversa nova nasce no workspace escolhido ou fica no automático", async () => {
+  vi.mocked(api.createConversation).mockResolvedValue({ id: "c-1", workspace: "codigo", fixed: 1, title: "", created_at: "", updated_at: "" });
+  chatRoute("/conversa/nova");
+  pick(await screen.findByRole("button", { name: "Workspace da conversa: automático" }));
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Código" }));
+  expect(await screen.findByRole("button", { name: "Workspace da conversa: Código" })).toBeInTheDocument();
+  typeAndSend("oi");
+  await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith(false, "codigo"));
+});
+
+test("o cabeçalho mostra onde a conversa está guardada e muda de lugar", async () => {
+  const row = { id: "c-1", workspace: "codigo", fixed: 0, title: "Bug", created_at: "", updated_at: "" };
+  vi.mocked(api.getConversations).mockResolvedValue([row]);
+  vi.mocked(api.moveConversation).mockResolvedValue({ ...row, workspace: "geral", fixed: 1 });
+  chatRoute("/conversa/c-1");
+  pick(await screen.findByRole("button", { name: "Guardada em: Código" }));
+  expect(await screen.findByRole("menuitemradio", { name: /Automático/ })).toHaveAttribute("aria-checked", "true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Geral" }));
+  await waitFor(() => expect(api.moveConversation).toHaveBeenCalledWith("c-1", "geral"));
 });

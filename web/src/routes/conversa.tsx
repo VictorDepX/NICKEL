@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BrainIcon, GhostIcon, MicIcon, PaperclipIcon, SearchIcon, SquareIcon, SquarePenIcon, Volume2Icon } from "lucide-react";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import {
   Conversation,
@@ -28,6 +28,7 @@ import { PromptMenu, usePromptMenu } from "@/components/chat/prompt-menu";
 import { StatusLine, useNow } from "@/components/chat/status-line";
 import { TurnActivity } from "@/components/chat/turn-activity";
 import { VoiceBar } from "@/components/chat/voice-bar";
+import { useRefreshConversations } from "@/components/conversation-menu";
 import { Orb } from "@/components/orb";
 import {
   AlertDialog,
@@ -41,11 +42,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "@/components/ui/toggle";
+import { WorkspacePicker } from "@/components/workspace-tag";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { APP_STATE_KEY, useAppState } from "@/hooks/use-app-state";
 import { useEvents } from "@/hooks/use-events";
 import { useFileDraft, type DraftFile } from "@/hooks/use-file-draft";
 import { useImageDraft } from "@/hooks/use-image-draft";
+import { useOpenContinuous } from "@/hooks/use-open-continuous";
 import { useResolvePending } from "@/hooks/use-resolve-pending";
 import { CONVERSATIONS_KEY, PENDING_KEY, useConversations, usePending, useWorkspaces } from "@/hooks/use-shell-data";
 import {
@@ -54,6 +57,7 @@ import {
   discardConversation,
   getMessages,
   getPreferences,
+  moveConversation,
   sendChat,
   setPreferences,
   stopChat,
@@ -169,7 +173,7 @@ function Chat({ chat }: { chat: string | null }) {
   /** Refazendo: as mensagens a partir desta já saíram da tela. */
   const [hiddenFrom, setHiddenFrom] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
-  const [confirmRetry, setConfirmRetry] = useState<{ id: number; actions: string[] } | null>(null);
+  const [confirmRetry, setConfirmRetry] = useState<{ id: number; actions: string[]; workspace?: string } | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [locals, setLocals] = useState<LocalMessage[]>([]);
   const photos = useImageDraft();
@@ -185,7 +189,6 @@ function Chat({ chat }: { chat: string | null }) {
   const noVision = appState?.llm.runtime?.vision === false;
   const attachFull = documents.full && (noVision || photos.full);
   const canSaveFiles = appState?.obsidian.available === true;
-  const workspaceName = workspaces?.items.find((w) => w.id === workspaceId)?.name ?? (workspaceId || "geral");
 
   const status = chatStatus(state, 0);
   const now = useNow(status.active);
@@ -194,8 +197,26 @@ function Chat({ chat }: { chat: string | null }) {
     return view && view.chat === chat ? view : null; // um turno de outra conversa não aparece nesta
   }, [state, now, chat]);
 
-  const { data: conversations } = useConversations(workspaceId || undefined);
-  const title = temporary ? "Conversa temporária" : isNew ? "Nova conversa" : conversations?.find((row) => row.id === chat)?.title;
+  const { data: conversations } = useConversations();
+  const row = chat ? conversations?.find((item) => item.id === chat) : undefined;
+  const title = temporary ? "Conversa temporária" : isNew ? "Nova conversa" : row?.title;
+
+  // Workspace: numa conversa nova vai no endereço (`?ws=`); numa aberta, muda onde ela está guardada; na contínua, abre a de outro.
+  const [params, setParams] = useSearchParams();
+  const wanted = isNew ? params.get("ws") : null;
+  const auto = workspaces?.auto ?? true;
+  const refreshConversations = useRefreshConversations();
+  const openContinuous = useOpenContinuous();
+  const move = useMutation({
+    mutationFn: (workspace: string | null) => moveConversation(chat!, workspace),
+    onError: (err) => void toast.error(`Falha ao mudar o workspace: ${errorText(err)}`),
+    onSettled: refreshConversations,
+  });
+  const pickWorkspace = (workspace: string | null) => {
+    if (isNew) setParams(workspace ? { ws: workspace } : {}, { replace: true });
+    else if (chat) move.mutate(workspace);
+    else if (workspace) openContinuous.mutate(workspace);
+  };
 
   const server = useMemo(
     () => (messages.data ?? []).filter((m) => hiddenFrom === null || m.id < hiddenFrom),
@@ -219,7 +240,7 @@ function Chat({ chat }: { chat: string | null }) {
     },
   });
 
-  const addLocal = (role: LocalMessage["role"], content: string, images: DraftImage[] = [], files: DraftFile[] = []): LocalMessage => {
+  const addLocal = (role: LocalMessage["role"], content: string, images: DraftImage[] = [], files: DraftFile[] = [], workspace?: string): LocalMessage => {
     const local: LocalMessage = {
       key: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       role,
@@ -229,6 +250,7 @@ function Chat({ chat }: { chat: string | null }) {
         ...images.map((image) => ({ type: "image" as const, url: image.url })),
         ...files.map(({ file, name, size }) => ({ type: "file" as const, id: file?.id, name, size, pages: file?.pages })),
       ],
+      workspace,
       afterId: lastServerId(messages.data),
     };
     setLocals((prev) => [...prev, local]);
@@ -253,8 +275,8 @@ function Chat({ chat }: { chat: string | null }) {
     void documents.add(list);
   };
 
-  /** Envia a mensagem e mostra a resposta conforme o modelo escreve. `replaceId` refaz uma mensagem antiga. */
-  const send = async (value: string, images: DraftImage[], files: DraftFile[], replaceId?: number) => {
+  /** Envia a mensagem e mostra a resposta conforme o modelo escreve. `replaceId` refaz uma mensagem antiga; `workspace` escolhe quem responde. */
+  const send = async (value: string, images: DraftImage[], files: DraftFile[], replaceId?: number, workspace?: string) => {
     setError(null);
     setSending(true);
     const original = replaceId === undefined ? undefined : messages.data?.find((m) => m.id === replaceId);
@@ -274,13 +296,15 @@ function Chat({ chat }: { chat: string | null }) {
           ...(files.length ? { files: files.flatMap((item) => item.file?.id ?? []) } : {}),
           ...(chat ? { conversation: chat } : {}),
           ...(replaceId === undefined ? {} : { replaceId }),
+          ...(workspace ? { workspace } : {}),
         },
         { onStart: setRunId, onText: setLive },
       );
-      if (reply.text.trim()) addLocal("assistant", reply.text);
+      if (reply.text.trim()) addLocal("assistant", reply.text, [], [], reply.workspace);
       setLive(null);
-      void queryClient.invalidateQueries({ queryKey: APP_STATE_KEY });
-      void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
+      refreshConversations();
+      // Na contínua, a tela passa para a conversa do workspace que respondeu: é lá que a pergunta ficou guardada.
+      await queryClient.invalidateQueries({ queryKey: APP_STATE_KEY });
       // O servidor grava a mensagem (às vezes sem o comando de área): com o histórico novo, a otimista sai.
       if (await syncMessages()) setLocals((prev) => prev.filter((m) => m.key !== mine.key));
     } catch (err) {
@@ -307,7 +331,7 @@ function Chat({ chat }: { chat: string | null }) {
     if (isNew) {
       setSending(true);
       try {
-        const created = await createConversation(temporary);
+        const created = await createConversation(temporary, wanted);
         handoff.draft = { text: value, images, files };
         navigate(chatPath(created.id), { replace: true });
       } catch (err) {
@@ -333,10 +357,10 @@ function Chat({ chat }: { chat: string | null }) {
     });
   };
 
-  const retry = (id: number) => {
+  const retry = (id: number, workspace?: string) => {
     const actions = actionsOf(lastReply);
-    if (actions.length) setConfirmRetry({ id, actions });
-    else void send("", [], [], id);
+    if (actions.length) setConfirmRetry({ id, actions, workspace });
+    else void send("", [], [], id, workspace);
   };
 
   const edit = (message: StoredMessage) => {
@@ -428,14 +452,21 @@ function Chat({ chat }: { chat: string | null }) {
     <section className="flex h-[calc(100svh-53px)] min-h-0 flex-col md:h-svh md:pr-32" aria-label="Conversa">
       <header className="flex flex-wrap items-center gap-3 border-b border-border-soft px-4 py-3 md:px-6">
         <Orb size={44} phase={state.phase} />
-        <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">
-          {title ? title : "NICKEL"} <span className="font-normal text-muted-foreground">· {workspaceName}</span>
-        </h1>
+        <div className="flex min-w-0 flex-1 flex-col items-start sm:flex-row sm:items-center sm:gap-1">
+          <h1 className="max-w-full min-w-0 truncate text-[15px] font-semibold tracking-tight">{title ? title : "NICKEL"}</h1>
+          {isNew ? (
+            <WorkspacePicker label="Workspace da conversa" current={wanted ?? (auto ? "" : workspaceId)} chosen={wanted ?? (auto ? null : workspaceId)} auto={auto} onPick={pickWorkspace} />
+          ) : row ? (
+            <WorkspacePicker label="Guardada em" current={row.workspace} chosen={row.fixed ? row.workspace : null} auto={auto} disabled={move.isPending} onPick={pickWorkspace} />
+          ) : chat === null && workspaceId ? (
+            <WorkspacePicker label="Conversa contínua de" current={workspaceId} chosen={workspaceId} disabled={openContinuous.isPending || sending} onPick={pickWorkspace} />
+          ) : null}
+        </div>
         <div className="flex items-center gap-2">
           <Button
             variant="ghost"
             size="icon"
-            className="size-11 text-muted-foreground md:size-9"
+            className="hidden size-11 text-muted-foreground sm:inline-flex md:size-9" // no celular, a busca fica no menu
             aria-label="Buscar nas conversas"
             title="Buscar nas conversas (Ctrl+K)"
             onClick={openChatSearch}
@@ -518,6 +549,7 @@ function Chat({ chat }: { chat: string | null }) {
                 onListen={listen}
                 onCopy={copy}
                 onRetry={!sending && lastUser && message === lastReply ? () => retry(lastUser.id) : undefined}
+                onRedoIn={!sending && lastUser && message === lastReply ? (workspace) => retry(lastUser.id, workspace) : undefined}
                 onEdit={!sending && message === lastUser ? () => edit(message) : undefined}
               />
             </div>
@@ -528,7 +560,7 @@ function Chat({ chat }: { chat: string | null }) {
               <ChatMessage key={m.key} message={{ ...m, channel: "ui" }} />
             ))}
           {placement === "bottom" ? activity : null}
-          {live?.trim() ? <ChatMessage message={{ role: "assistant", content: live, created_at: "" }} /> : null}
+          {live?.trim() ? <ChatMessage message={{ role: "assistant", content: live, created_at: "", workspace: turn?.workspace }} /> : null}
           {unsynced
             .filter((m) => m.role === "assistant")
             .map((m) => (
@@ -681,9 +713,9 @@ function Chat({ chat }: { chat: string | null }) {
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
-                const id = confirmRetry?.id;
+                const again = confirmRetry;
                 setConfirmRetry(null);
-                if (id !== undefined) void send("", [], [], id);
+                if (again) void send("", [], [], again.id, again.workspace);
               }}
             >
               Repetir

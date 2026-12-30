@@ -493,12 +493,21 @@ export function num(value: unknown, digits = 0): string {
   return Number(value).toLocaleString("pt-BR", { maximumFractionDigits: digits });
 }
 
+/** Por que o pedido foi para aquele workspace. */
+const ROUTE_REASONS: Record<string, string> = {
+  request: "pelo assunto",
+  kept: "continuação",
+  default: "sem assunto claro",
+  command: "pedido com /",
+  chosen: "escolhido por você",
+};
+
 // Resumo de uma linha de um evento, para a linha do tempo.
 export function eventHint(e: AuditEvent): string {
   const d = e.detail || {};
   switch (`${e.kind}/${e.status}`) {
     case "turn/start": return [d.channel && `canal ${d.channel}`, d.workspace, d.chars != null && `${d.chars} caracteres`].filter(Boolean).join(" · ");
-    case "route/resolved": return [d.workspace, d.command, d.switched && "trocou de área"].filter(Boolean).join(" · ");
+    case "route/resolved": return [d.workspace, ROUTE_REASONS[d.reason], d.switched && "trocou de workspace"].filter(Boolean).join(" · ");
     case "prompt/built": return [
       `${num(d.messages)} mensagens`,
       `~${num(d.est_tokens)} tokens`,

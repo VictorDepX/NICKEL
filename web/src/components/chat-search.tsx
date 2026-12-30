@@ -5,6 +5,7 @@ import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { WorkspaceTag } from "@/components/workspace-tag";
 import { WORKSPACES_KEY, useWorkspaces } from "@/hooks/use-shell-data";
 import { activateWorkspace, searchConversations, type SearchHit } from "@/lib/api";
 import { messageTime } from "@/lib/chat-turn";
@@ -53,7 +54,7 @@ export function ChatSearch() {
   const go = async (hit: SearchHit) => {
     setOpen(false);
     setText("");
-    if (workspaces && hit.workspace !== workspaces.active) {
+    if (hit.conversation === null && workspaces && hit.workspace !== workspaces.active) {
       try {
         await activateWorkspace(hit.workspace);
         void queryClient.invalidateQueries({ queryKey: WORKSPACES_KEY });
@@ -100,6 +101,7 @@ export function ChatSearch() {
                   <span className="min-w-0 flex-1">
                     <span className="flex gap-2">
                       <span className="min-w-0 flex-1 truncate text-foreground">{hit.title || "Sem título"}</span>
+                      <WorkspaceTag id={hit.workspace} className="shrink-0 text-[11px] text-subtle-foreground" />
                       <span className="shrink-0 font-mono text-[11px] text-subtle-foreground">{messageTime(hit.created_at)}</span>
                     </span>
                     <span className="line-clamp-2 text-xs text-muted-foreground">{hit.content}</span>

@@ -1,7 +1,7 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { AppSidebar } from "@/components/app-sidebar";
-import { appState, connector, renderWithProviders } from "@/test-utils";
+import { appState, connector, renderWithProviders, workspaceInfo } from "@/test-utils";
 
 vi.mock("@/lib/api", () => ({
   getState: vi.fn(),
@@ -22,9 +22,10 @@ beforeEach(() => {
   vi.mocked(api.getReminders).mockResolvedValue([]);
   vi.mocked(api.getWorkspaces).mockResolvedValue({
     active: "geral",
+    auto: true,
     items: [
-      { id: "geral", name: "Geral", description: "", aliases: [], backend: null, tools: null, notes_dir: null },
-      { id: "codigo", name: "Código", description: "", aliases: [], backend: null, tools: null, notes_dir: null },
+      workspaceInfo("geral", "Geral"),
+      workspaceInfo("codigo", "Código", { conversations: 3 }),
     ],
   });
 });
@@ -36,10 +37,12 @@ test("marca a rota ativa com aria-current=page", async () => {
   expect(screen.getByRole("link", { name: /Início/ })).not.toHaveAttribute("aria-current");
 });
 
-test("mostra conectores fora, workspace ativo e o modelo", async () => {
+test("mostra conectores fora, os workspaces com as conversas guardadas e o modelo", async () => {
   renderWithProviders(<AppSidebar />, "/");
   expect(await screen.findByText("1 fora")).toBeInTheDocument();
-  await waitFor(() => expect(screen.getByText("ativo")).toBeInTheDocument());
+  const code = await screen.findByRole("link", { name: /Código/ });
+  expect(code).toHaveAttribute("href", "/workspaces/codigo");
+  expect(screen.getByLabelText("3 conversas")).toBeInTheDocument();
   expect(screen.getByText("gemma-4")).toBeInTheDocument();
   expect(screen.getByText("llama.cpp · local")).toBeInTheDocument();
 });

@@ -106,7 +106,7 @@ function TurnSummary({ events, runId }: { events: AuditEvent[]; runId: string | 
         pairs={[
           ["Estado", STATUS_LABEL[s.status]],
           ["Canal", s.channel],
-          ["Área", s.workspace],
+          ["Workspace", s.workspace],
           ["Duração", s.status === "running" ? "em andamento" : formatDuration(s.durationMs)],
           ["Passos", s.steps != null ? num(s.steps) : null],
           ["Ferramentas", num(s.toolCalls.length)],

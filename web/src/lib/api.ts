@@ -86,6 +86,8 @@ export interface StoredMessage {
   content: string;
   attachments: MessageAttachment[];
   created_at: string;
+  /** Quem respondeu (ou, na pergunta, quem ficou com ela). */
+  workspace?: string;
 }
 
 export interface Workspace {
@@ -96,10 +98,15 @@ export interface Workspace {
   backend: string | null;
   tools: string[] | null;
   notes_dir: string | null;
+  instructions: string;
+  /** Conversas avulsas arquivadas nele. */
+  conversations: number;
 }
 
 export interface WorkspacesResponse {
   active: string;
+  /** O NICKEL escolhe o workspace de cada pedido. */
+  auto: boolean;
   items: Workspace[];
 }
 
@@ -117,6 +124,8 @@ export interface ChatRequest {
   conversation?: string;
   /** Mensagem do usuário a refazer: ela e as seguintes saem do histórico. Sem texto, repete o original. */
   replaceId?: number;
+  /** Workspace escolhido para este pedido; ausente = o NICKEL escolhe. */
+  workspace?: string;
 }
 
 /** A resposta chegando: `onStart` traz o id para `stopChat`; `onText`, o texto acumulado. */
@@ -128,7 +137,10 @@ export interface ChatHandlers {
 /** Conversa avulsa (a contínua de cada área não aparece na lista). */
 export interface ConversationRow {
   id: string;
+  /** Onde ela está arquivada. */
   workspace: string;
+  /** 1 = workspace escolhido pelo usuário: todos os pedidos dela usam esse. */
+  fixed: number;
   title: string;
   created_at: string;
   updated_at: string;
@@ -178,6 +190,8 @@ export interface ChatFile {
 }
 
 export interface ChatResponse {
+  /** Quem respondeu. */
+  workspace: string;
   text: string;
   pending_action_id: string | null;
   links: string[];
@@ -304,8 +318,14 @@ export const getMessages = (limit = 120, workspace?: string, conversation?: stri
 
 export const getConversations = (workspace?: string) =>
   request<ConversationRow[]>(`/api/conversations${workspace ? `?workspace=${enc(workspace)}` : ""}`);
-export const createConversation = (temporary = false) =>
-  request<ConversationRow>(`/api/conversations${temporary ? "?temporary=true" : ""}`, "POST");
+/** Sem `workspace`, o primeiro pedido decide onde ela fica arquivada. */
+export const createConversation = (temporary = false, workspace: string | null = null) => {
+  const query = [temporary && "temporary=true", workspace && `workspace=${enc(workspace)}`].filter(Boolean).join("&");
+  return request<ConversationRow>(`/api/conversations${query ? `?${query}` : ""}`, "POST");
+};
+/** Arquiva em outro workspace; `null` devolve a escolha ao NICKEL, sem mover. */
+export const moveConversation = (id: string, workspace: string | null) =>
+  request<ConversationRow>(`/api/conversations/${enc(id)}`, "PATCH", workspace ? { workspace } : { auto: true });
 /** Apaga ao fechar a aba: `keepalive` deixa o pedido terminar depois que a página some. */
 export const discardConversation = (id: string) =>
   fetch(`/api/conversations/${enc(id)}`, { method: "DELETE", keepalive: true }).catch(() => undefined);
@@ -492,7 +512,7 @@ async function* jsonLines(body: ReadableStream<Uint8Array>): AsyncGenerator<Chat
 }
 
 export async function sendChat(
-  { text, think, speak, images, files, conversation, replaceId }: ChatRequest,
+  { text, think, speak, images, files, conversation, replaceId, workspace }: ChatRequest,
   handlers: ChatHandlers = {},
 ): Promise<ChatResponse> {
   const body: Record<string, unknown> = { text, think: think ?? null, stream: true };
@@ -501,6 +521,7 @@ export async function sendChat(
   if (files?.length) body.files = files;
   if (conversation) body.conversation = conversation;
   if (replaceId !== undefined) body.replace_id = replaceId;
+  if (workspace) body.workspace = workspace;
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },

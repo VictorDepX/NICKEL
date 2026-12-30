@@ -2,7 +2,7 @@
 
 Cada arquivo `.md` aqui é um workspace: um perfil de trabalho (o equivalente local de um Projeto do Claude) sobre o **mesmo modelo**. O nome do arquivo vira o identificador (`rpg-coc.md` → `/rpg-coc`).
 
-Troque de workspace pelo WhatsApp, pela voz ou pela UI:
+O NICKEL escolhe o workspace pelo assunto de cada pedido e diz qual usou. Para escolher você, pelo WhatsApp, pela voz ou pela interface:
 
 | Comando | Efeito |
 |---|---|
@@ -11,7 +11,7 @@ Troque de workspace pelo WhatsApp, pela voz ou pela UI:
 | `/rpg texto…` | Ativa e já envia a mensagem |
 | `/ws rpg texto…` | Igual ao anterior |
 
-O workspace fica ativo até você trocar. Cada um tem a própria conversa; a memória de preferências (`memory_*`) é global.
+O que você escolhe vale até um pedido de outro assunto. Com *Configurações → Escolher o workspace sozinho* desligado, vale até você trocar. Cada workspace tem a própria conversa contínua e as conversas guardadas nele; a memória de preferências (`memory_*`) é global.
 
 ## Formato
 
@@ -20,7 +20,10 @@ O workspace fica ativo até você trocar. Cada um tem a própria conversa; a mem
 name: RPG CoC
 description: Guardião de Chamado de Cthulhu 7e
 aliases: [rpg, coc]
-keywords: [investigador, sanidade, guardião]   # só vale com WORKSPACE_AUTO_ROUTE=true
+examples:               # pedidos típicos: é por eles que o NICKEL reconhece o assunto
+  - descreva a cena no porão
+  - qual teste de perícia o investigador faz?
+keywords: [investigador, sanidade, guardião]   # reserva, para quando o assunto não ficou claro
 tools: [notes_*]        # padrões fnmatch; omitido = todas as ferramentas; [] = nenhuma
 backend: local          # local | cloud (RunPod, via LLM_CLOUD_*)
 think: false            # raciocínio do modelo (mais lento, mais cuidadoso)
@@ -33,6 +36,10 @@ Instruções do workspace, em Markdown. Entram no system prompt, depois da perso
 ```
 
 Todos os campos do frontmatter são opcionais. Edições nos arquivos valem na mensagem seguinte, sem reiniciar.
+
+## Para a escolha acertar
+
+Escreva de 10 a 20 pedidos em `examples:`, do jeito que você fala e variados. Se um pedido for para o lugar errado, acrescente-o ao arquivo do workspace certo. Assuntos do dia a dia ficam no `geral.md`: quanto mais exemplos ele tiver, menos pedidos comuns vão parar num especializado. Pedidos de lembrete, Spotify, agenda e e-mail só vão para quem tem a ferramenta.
 
 ## Dica: editar pelo Obsidian
 

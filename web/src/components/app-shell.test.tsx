@@ -59,7 +59,7 @@ beforeEach(() => {
   vi.mocked(api.getMissedReminders).mockResolvedValue([]);
   vi.mocked(api.getReminders).mockResolvedValue([]);
   vi.mocked(api.getPending).mockResolvedValue([]);
-  vi.mocked(api.getWorkspaces).mockResolvedValue({ active: "geral", items: [] });
+  vi.mocked(api.getWorkspaces).mockResolvedValue({ active: "geral", auto: true, items: [] });
   vi.mocked(api.getSystemMemory).mockResolvedValue({
     available: true,
     interval_s: 5,

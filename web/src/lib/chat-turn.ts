@@ -28,6 +28,8 @@ export interface TurnView {
   channel: string | null;
   /** Conversa avulsa do turno; `null` = a contínua. */
   chat: string | null;
+  /** Workspace escolhido para o pedido; `null` enquanto escolhe. */
+  workspace: string | null;
   startedAt: string | null;
   done: boolean;
   durationMs: number | null;
@@ -105,6 +107,7 @@ export function turnView(state: MonitorState, nowMs = Date.now()): TurnView | nu
     runId: state.runId,
     channel: start?.name ?? null,
     chat: typeof start?.detail?.chat === "string" ? start.detail.chat : null,
+    workspace: events.find((e) => e.kind === "route" && e.status === "resolved")?.detail?.workspace ?? null,
     startedAt: start?.at ?? null,
     done: Boolean(end),
     durationMs: end?.duration_ms ?? null,
@@ -147,6 +150,7 @@ export interface LocalMessage {
   content: string;
   created_at: string;
   attachments?: MessageAttachment[];
+  workspace?: string;
   /** Maior id do servidor quando a mensagem local nasceu: só uma mensagem mais nova pode substituí-la. */
   afterId: number;
 }
