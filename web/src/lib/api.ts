@@ -371,6 +371,80 @@ export interface NotesReading {
 export const getNotesMap = () => request<NotesMap>("/api/notes/map");
 export const getReadings = (limit = 8) => request<NotesReading[]>(`/api/notes/readings?limit=${limit}`);
 
+export type FolderMode = "read" | "write";
+export type FolderStatus = "idle" | "working" | "proposal" | "paused";
+export interface FolderSummary {
+  id: string;
+  name: string;
+  path: string;
+  mode: FolderMode;
+  /** `false`: a pasta foi movida, apagada ou o disco está fora. */
+  reachable: boolean;
+  status: FolderStatus;
+  has_context: boolean;
+}
+export interface DiffLine {
+  sign: "" | "+" | "−";
+  text: string;
+}
+export type FolderFileState = "unread" | "seen" | "changed" | "new" | "undone" | "stale" | "missing" | "reading" | "writing";
+export interface FolderFile {
+  path: string;
+  name: string;
+  added: number;
+  removed: number;
+  state: FolderFileState;
+}
+export interface FolderNow {
+  /** `draft`: texto que ainda não tem arquivo (a especificação). */
+  kind: "read" | "write" | "draft" | "test";
+  path: string;
+  lines: DiffLine[];
+  busy: boolean;
+}
+export interface FolderJob {
+  id: string;
+  kind: "context" | "work";
+  request: string;
+  title: string;
+  status: "working" | "proposal" | "paused" | "done" | "failed" | "cancelled";
+  note: string;
+  pausing: boolean;
+  stage: number;
+  stages: string[];
+  now: FolderNow | null;
+  acts: { at: string; verb: string; path: string }[];
+  /** Tokens (estimados) por parte do que o modelo está vendo. */
+  loads: Record<string, number>;
+  tasks: { text: string; done: boolean }[];
+  /** Arquivos esperando aprovação: caminho → texto. */
+  proposal: Record<string, string>;
+  can_undo: boolean;
+}
+export interface FolderDetail extends FolderSummary {
+  test_command: string;
+  test_suggestion: string;
+  groups: { id: "context" | "track" | "code"; label: string; files: FolderFile[] }[];
+  stale: { path: string; written: string; lines: DiffLine[] } | null;
+  job: FolderJob | null;
+  context_window?: number;
+}
+export interface FolderBrowse {
+  path: string;
+  parent: string | null;
+  dirs: { name: string; path: string }[];
+}
+export const getFolders = () => request<FolderSummary[]>("/api/folders");
+export const getFolder = (id: string) => request<FolderDetail>(`/api/folders/${enc(id)}`);
+export const browseFolders = (path: string) => request<FolderBrowse>(`/api/folders/browse?path=${enc(path)}`);
+export const connectFolder = (path: string, mode: FolderMode) => request<FolderDetail>("/api/folders", "POST", { path, mode });
+export const updateFolder = (id: string, body: { mode?: FolderMode; test_command?: string }) => request<FolderDetail>(`/api/folders/${enc(id)}`, "PATCH", body);
+export const disconnectFolder = (id: string) => request<{ disconnected: boolean }>(`/api/folders/${enc(id)}`, "DELETE");
+export type FolderAction = "context" | "work" | "approve" | "reject" | "pause" | "resume" | "undo";
+export const folderAction = (id: string, action: FolderAction, body: Record<string, unknown> = {}) =>
+  request<FolderDetail>(`/api/folders/${enc(id)}/${action}`, "POST", body);
+export const revealFile = (id: string, path: string) => request<{ shown: boolean }>(`/api/folders/${enc(id)}/reveal`, "POST", { path });
+
 export interface SpotifyTrack {
   name: string;
   artists: string;

@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable
 
 from nickel.config import Settings
 from nickel.core.db import Database
+from nickel.core.folders import FolderStore
 from nickel.core.llm import LLMClient, make_cloud_llm, make_llm
 from nickel.core.prompts import PromptStore
 from nickel.core.stores import (
@@ -70,6 +71,7 @@ class Services:
     web: Any = None  # pesquisa e leitura de páginas; None = desligada ou sem os pacotes
     routines: Any = None  # rotinas agendadas (RoutineStore)
     prompts: Any = None  # prompts salvos (PromptStore)
+    folders: Any = None  # pastas conectadas (FolderStore)
     stt: Any = None
     tts: Any = None
     recorder: Any = None
@@ -99,6 +101,7 @@ class Services:
             state=state,
             workspaces=WorkspaceManager.from_settings(settings, state),
             prompts=PromptStore(db),
+            folders=FolderStore(db, settings.data_dir, settings.obsidian_vault_path),
         )
 
     def retune_web(self) -> None:

@@ -1,9 +1,9 @@
 import { Link, useLocation, useNavigate } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bell, Brain, CalendarClock, Home, Activity, MessageSquare, PanelLeft, Plug, Settings2, type LucideIcon } from "lucide-react";
+import { Bell, Brain, CalendarClock, Folder, Home, Activity, MessageSquare, PanelLeft, Plug, Settings2, type LucideIcon } from "lucide-react";
 import { activateWorkspace } from "@/lib/api";
 import { useAppState } from "@/hooks/use-app-state";
-import { useReminders, useWorkspaces, WORKSPACES_KEY, REMINDERS_KEY } from "@/hooks/use-shell-data";
+import { useFolders, useReminders, useWorkspaces, WORKSPACES_KEY, REMINDERS_KEY } from "@/hooks/use-shell-data";
 import { Button } from "@/components/ui/button";
 import { MODEL_STATE } from "@/components/model-control";
 import { ConversationList } from "@/components/conversation-list";
@@ -31,6 +31,7 @@ interface NavEntry {
 const NAV: NavEntry[] = [
   { to: "/", label: "Início", icon: Home },
   { to: "/conversa", label: "Conversa", icon: MessageSquare },
+  { to: "/pastas", label: "Pastas", icon: Folder },
   { to: "/rotinas", label: "Rotinas", icon: CalendarClock },
   { to: "/lembretes", label: "Lembretes", icon: Bell },
   { to: "/memoria", label: "Memória", icon: Brain },
@@ -68,6 +69,8 @@ export function AppSidebar() {
   const { data: appState } = useAppState();
   const { data: reminders } = useReminders();
   const { data: workspaces } = useWorkspaces();
+  const { data: folders } = useFolders();
+  const folderSign = folders?.some((f) => f.status === "working") ? "working" : folders?.some((f) => f.status === "proposal") ? "proposal" : null;
 
   const activate = useMutation({
     mutationFn: activateWorkspace,
@@ -112,6 +115,15 @@ export function AppSidebar() {
                   <Link to={to} aria-current={active ? "page" : undefined} onClick={() => setOpenMobile(false)}>
                     <Icon strokeWidth={1.7} />
                     <span className="flex-1">{label}</span>
+                    {to === "/pastas" && folderSign ? (
+                      <span
+                        role="img"
+                        aria-label={folderSign === "working" ? "Trabalhando agora" : "Esperando sua aprovação"}
+                        title={folderSign === "working" ? "Trabalhando agora" : "Esperando sua aprovação"}
+                        className="mr-1 size-2 rounded-full group-data-[collapsible=icon]:hidden"
+                        style={folderSign === "working" ? { background: "var(--ice)", animation: "nk-pulse 1.2s ease-in-out infinite" } : { background: "var(--warning)" }}
+                      />
+                    ) : null}
                     {to === "/lembretes" && reminderCount > 0 ? (
                       <span
                         className="rounded-full bg-secondary px-2 text-[11px] leading-5 text-foreground group-data-[collapsible=icon]:hidden"

@@ -37,7 +37,8 @@ _RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504, 520, 522, 524}
 
 
 DeltaCallback = Callable[[str, str], None]
-"""Recebe `(canal, texto)` a cada pedaço do streaming; canal é "reasoning" ou "content"."""
+"""Recebe `(canal, texto)` a cada pedaço do streaming; canal é "reasoning", "content" ou, no pedido de ferramenta, "tool" (nome) e
+"arguments" (JSON aos pedaços: a tela de Pastas mostra o arquivo nascendo)."""
 
 
 class LLMError(RuntimeError):
@@ -614,7 +615,10 @@ class OpenAICompatClient:
                             function = item.get("function") or {}
                             if function.get("name"):
                                 slot["function"]["name"] += function["name"]
-                            slot["function"]["arguments"] += function.get("arguments") or ""
+                                on_delta("tool", function["name"])
+                            if function.get("arguments"):
+                                slot["function"]["arguments"] += function["arguments"]
+                                on_delta("arguments", function["arguments"])
             except httpx.HTTPError as exc:
                 raise _json_lines_error(exc) from exc
         if not finished:

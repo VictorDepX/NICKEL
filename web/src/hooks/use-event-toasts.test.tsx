@@ -50,3 +50,16 @@ test("histórico reenviado ao abrir a página não vira aviso", () => {
   view.rerender(tree());
   expect(mocks.toast).not.toHaveBeenCalled();
 });
+
+test("o trabalho numa pasta avisa quando precisa do usuário, menos com a tela de Pastas aberta", () => {
+  const view = render(tree());
+  mocks.state = applyEvent(mocks.state, event(1, "folder", "started", 1000, { title: "Contagem" }));
+  mocks.state = applyEvent(mocks.state, event(2, "folder", "proposed", 1000, { title: "Contagem" }));
+  view.rerender(tree());
+  expect(mocks.toast.mock.calls.map((c) => c[0])).toEqual(["Contagem"]);
+  window.location.hash = "#/pastas";
+  mocks.state = applyEvent(mocks.state, event(3, "folder", "done", 1000, { title: "Contagem" }));
+  view.rerender(tree());
+  window.location.hash = "";
+  expect(mocks.toast).toHaveBeenCalledTimes(1);
+});

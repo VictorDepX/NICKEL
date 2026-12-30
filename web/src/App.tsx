@@ -7,6 +7,7 @@ import Inicio from "@/routes/inicio";
 
 // Início vem no pacote principal (é a primeira tela); as outras rotas carregam sob demanda.
 const Conversa = lazy(() => import("@/routes/conversa"));
+const Pastas = lazy(() => import("@/routes/pastas"));
 const Rotinas = lazy(() => import("@/routes/rotinas"));
 const Lembretes = lazy(() => import("@/routes/lembretes"));
 const Memoria = lazy(() => import("@/routes/memoria"));
@@ -33,6 +34,7 @@ export default function App() {
           <Route index element={<Inicio />} />
           <Route path="conversa" element={<Lazy><Conversa /></Lazy>} />
           <Route path="conversa/:chat" element={<Lazy><Conversa /></Lazy>} />
+          <Route path="pastas" element={<Lazy><Pastas /></Lazy>} />
           <Route path="rotinas" element={<Lazy><Rotinas /></Lazy>} />
           <Route path="lembretes" element={<Lazy><Lembretes /></Lazy>} />
           <Route path="memoria" element={<Lazy><Memoria /></Lazy>} />

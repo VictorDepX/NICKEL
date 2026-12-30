@@ -36,6 +36,8 @@ from nickel.core.trace import new_run_id, run_scope
 from nickel.core.routines import RoutineError, RoutineRunner
 from nickel.core.skills import ToolRegistry
 from nickel.core.sysmon import MemorySampler
+from nickel.core.workshop import Workshop
+from nickel.folders_api import register_folders
 from nickel.integrations.spotify import SpotifyError
 from nickel.mcp_server import EXPOSED
 from nickel.services import SPEECH_MAX_CHARS, Services, build_services
@@ -122,6 +124,7 @@ def create_app(
     agent = Agent(services, registry)
     routines = RoutineRunner(services, agent) if services.routines is not None else None
     whatsapp = WhatsAppChannel(services, agent)
+    workshop = Workshop(services, agent, services.folders)
     voice = VoiceController(services, agent)
     memory_sampler = MemorySampler()
     hotkey = GlobalHotkey(settings.voice_hotkey, lambda: spawn(voice.toggle()))
@@ -197,6 +200,7 @@ def create_app(
                 if services.files is not None:
                     await asyncio.to_thread(services.files.prune)
                 await asyncio.to_thread(prune_media, settings.media_dir)
+                await asyncio.to_thread(services.folders.prune)
             except Exception:
                 log.exception("falha ao apagar anexos antigos")
             await asyncio.sleep(86400)
@@ -259,6 +263,7 @@ def create_app(
                 await services.shutdown_speech()
             except Exception:
                 log.exception("falha ao parar a fala no desligamento")
+            await workshop.aclose()
             services.audit.record("system", "nickel", "shutdown")
             hotkey.stop()
             stop.set()
@@ -298,6 +303,8 @@ def create_app(
     app.state.registry = registry
     app.state.voice = voice
     app.state.whatsapp = whatsapp
+    app.state.workshop = workshop
+    register_folders(app, services, workshop)
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 

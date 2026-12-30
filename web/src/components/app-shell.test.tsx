@@ -8,6 +8,7 @@ import { appState, connector } from "@/test-utils";
 vi.mock("@/lib/api", () => ({
   getState: vi.fn(),
   getReminders: vi.fn(),
+  getFolders: vi.fn(async () => []),
   getMissedReminders: vi.fn(),
   getPending: vi.fn(),
   getWorkspaces: vi.fn(),

@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getConversations, getMissedReminders, getPending, getReminders, getRoutines, getSystemMemory, getWorkspaces, type Reminder, type SystemMemorySample } from "@/lib/api";
+import { getConversations, getFolders, getMissedReminders, getPending, getReminders, getRoutines, getSystemMemory, getWorkspaces, type Reminder, type SystemMemorySample } from "@/lib/api";
 import { useEvents } from "./use-events";
 
 export const REMINDERS_KEY = ["reminders"] as const;
@@ -11,6 +11,7 @@ export const SYSTEM_MEMORY_KEY = ["system-memory"] as const;
 export const CONVERSATIONS_KEY = ["conversations"] as const;
 export const ROUTINES_KEY = ["routines"] as const;
 export const PROMPTS_KEY = ["prompts"] as const;
+export const FOLDERS_KEY = ["folders"] as const;
 export const CONTEXT_WINDOW = 16384;
 
 export function useReminders() {
@@ -37,6 +38,11 @@ export function useConversations(workspace: string | undefined) {
 
 export function useRoutines() {
   return useQuery({ queryKey: ROUTINES_KEY, queryFn: getRoutines, refetchInterval: 60_000 });
+}
+
+/** Pastas conectadas. O início e o fim de um trabalho chegam por evento (useEventToasts), sem esperar o intervalo. */
+export function useFolders() {
+  return useQuery({ queryKey: FOLDERS_KEY, queryFn: getFolders, refetchInterval: 30_000 });
 }
 
 export function usePending() {

@@ -6,6 +6,7 @@ import { appState, connector, renderWithProviders } from "@/test-utils";
 vi.mock("@/lib/api", () => ({
   getState: vi.fn(),
   getReminders: vi.fn(),
+  getFolders: vi.fn(async () => []),
   getWorkspaces: vi.fn(),
   getConversations: vi.fn(async () => []),
   activateWorkspace: vi.fn(),
@@ -41,4 +42,15 @@ test("mostra conectores fora, workspace ativo e o modelo", async () => {
   await waitFor(() => expect(screen.getByText("ativo")).toBeInTheDocument());
   expect(screen.getByText("gemma-4")).toBeInTheDocument();
   expect(screen.getByText("llama.cpp · local")).toBeInTheDocument();
+});
+
+test("Pastas avisa quando o NICKEL está trabalhando ou espera aprovação", async () => {
+  const folder = { id: "f", name: "sulco", path: "", mode: "write", reachable: true, has_context: true } as const;
+  vi.mocked(api.getFolders).mockResolvedValue([{ ...folder, status: "working" }]);
+  const { unmount } = renderWithProviders(<AppSidebar />, "/");
+  expect(await screen.findByRole("img", { name: "Trabalhando agora" })).toBeInTheDocument();
+  unmount();
+  vi.mocked(api.getFolders).mockResolvedValue([{ ...folder, status: "proposal" }]);
+  renderWithProviders(<AppSidebar />, "/");
+  expect(await screen.findByRole("img", { name: "Esperando sua aprovação" })).toBeInTheDocument();
 });

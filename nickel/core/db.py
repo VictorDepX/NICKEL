@@ -117,6 +117,43 @@ CREATE TABLE IF NOT EXISTS audit (
     duration_ms INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS folders (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    test_command TEXT NOT NULL DEFAULT '',
+    snapshot TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS folder_jobs (
+    id TEXT PRIMARY KEY,
+    folder TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    request TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    track TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    proposal TEXT NOT NULL DEFAULT '{}',
+    view TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_folder_jobs ON folder_jobs(folder, created_at);
+CREATE TABLE IF NOT EXISTS folder_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    folder TEXT NOT NULL,
+    job TEXT NOT NULL,
+    path TEXT NOT NULL,
+    existed INTEGER NOT NULL,
+    after_hash TEXT NOT NULL,
+    added INTEGER NOT NULL,
+    removed INTEGER NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0,
+    at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS processed_inbound (
     message_id TEXT PRIMARY KEY,
     at TEXT NOT NULL

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from nickel.core.files import fence
 from nickel.core.library import paginate
 from nickel.core.llama_runtime import LlamaError
-from nickel.core.llm import LLMError
+from nickel.core.llm import LLMError, LLMReply
 from nickel.core.persona import build_system_prompt, memory_block, now_stamp
 from nickel.core.reasoning import ReasoningTracker
 from nickel.core.skills import ToolContext, ToolRegistry, ToolResult, validate_arguments
@@ -278,7 +278,7 @@ class AgentReply:
 STOPPED = "(interrompido)"
 
 
-class _Stopped(Exception):
+class Stopped(Exception):
     """O usuário mandou parar enquanto o NICKEL esperava o modelo."""
 
 
@@ -375,8 +375,60 @@ class Agent:
         await self._traced(channel, "", body)
         return results[0]
 
+    # ---------------------------------------------------------------- trabalho nas pastas
+    async def work(self, name: str, text: str, body: Callable[[str], Awaitable[AgentReply]]) -> AgentReply:
+        """Uma tarefa longa fora do chat, com execução própria no Monitor. `body` recebe o `run_id`, que `stop` interrompe.
+
+        A vez do modelo é tomada a cada chamada (`complete`), e não na tarefa toda: uma mensagem no chat entra no meio.
+        """
+        run_id = new_run_id()
+        self._stops[run_id] = asyncio.Event()
+        self._chats[run_id] = None
+        try:
+            with run_scope(run_id):
+                return await self._traced(name, text, lambda _stats: body(run_id))
+        finally:
+            del self._stops[run_id], self._chats[run_id]
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        step: int = 0,
+        max_tokens: int | None = None,
+        on_delta: Callable[[str, str], None] | None = None,
+    ) -> LLMReply:
+        """Uma chamada ao modelo local, na fila com os turnos. Levanta `Stopped`, `LlamaError` ou `LLMError`."""
+        settings, audit, llm = self.services.settings, self.services.audit, self.services.llm
+        options: dict[str, Any] = {"think": False, "temperature": 0.2}
+        if max_tokens:
+            options["max_tokens"] = max_tokens
+        extra: dict[str, Any] = {"options": options}
+        if on_delta is not None and getattr(llm, "supports_stream", False) and settings.llm_stream:
+            extra["on_delta"] = on_delta
+        async with self._lock:
+            await self._unless_stopped(self._prepare_model())
+            audit.record("llm", settings.llm_model, "start", {"step": step, "model": settings.llm_model, "backend": "local", "think": False})
+            started = time.monotonic()
+            for attempt in (1, 2):
+                try:
+                    reply = await self._unless_stopped(llm.chat(messages, tools, **extra))
+                    break
+                except Stopped:
+                    audit.record("llm", settings.llm_model, "done", {"step": step, "stopped": True}, duration_ms=_elapsed_ms(started))
+                    raise
+                except LLMError as exc:
+                    audit.record("llm", settings.llm_model, "error", {"step": step, "detail": str(exc)}, duration_ms=_elapsed_ms(started))
+                    if attempt == 2 or self.services.llama is None or not await self._unless_stopped(self.services.llama.recover()):
+                        raise
+            done: dict[str, Any] = {"step": step} | {key: reply.usage[key] for key in _USAGE_KEYS if key in reply.usage}
+            done["tool_calls"] = [item.name for item in reply.tool_calls]
+            audit.record("llm", settings.llm_model, "done", done, duration_ms=_elapsed_ms(started))
+            return reply
+
     async def _unless_stopped(self, work: Awaitable[Any]) -> Any:
-        """Espera `work`, ou levanta `_Stopped` se o usuário mandar parar antes."""
+        """Espera `work`, ou levanta `Stopped` se o usuário mandar parar antes."""
         event = self._stops.get(current_run_id.get() or "")
         if event is None:
             return await work
@@ -386,7 +438,7 @@ class Agent:
             await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
             if task.done():
                 return task.result()
-            raise _Stopped
+            raise Stopped
         finally:
             stop.cancel()
             if not task.done():  # também quando o próprio turno é cancelado
@@ -755,7 +807,7 @@ class Agent:
         if not cloud:
             try:
                 waking = await self._unless_stopped(self._prepare_model(vision=bool(turn.images))) == "sleeping"
-            except _Stopped:
+            except Stopped:
                 return AgentReply(text=STOPPED, stopped=True)
             except LlamaError as exc:
                 stats.error = str(exc)
@@ -860,7 +912,7 @@ class Agent:
                     finally:  # o raciocínio parcial fecha também quando a chamada falha
                         if tracker is not None:
                             tracker.finish()
-                except _Stopped:
+                except Stopped:
                     self.services.audit.record("llm", model, "done", {"step": step, "stopped": True}, duration_ms=_elapsed_ms(started))
                     text = strip_fake_action_marker("".join(written)).strip()
                     return AgentReply(text=f"{text}\n\n{STOPPED}" if text else STOPPED, tools=executed, links=ctx.links, stopped=True)
@@ -872,7 +924,7 @@ class Agent:
                         recovered = True  # uma vez por turno: se a placa cair de novo, o usuário precisa saber
                         try:
                             again = await self._unless_stopped(self.services.llama.recover())
-                        except _Stopped:
+                        except Stopped:
                             return AgentReply(text=STOPPED, tools=executed, links=ctx.links, stopped=True)
                         if again:
                             written.clear()
